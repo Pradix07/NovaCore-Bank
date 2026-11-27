@@ -2,6 +2,7 @@ package com.bank.model;
 
 import com.bank.exceptions.InsufficientFundsException;
 import com.bank.exceptions.InvalidAmountException;
+import com.bank.util.SecurityUtil;
 import java.io.Serializable;
 import java.time.LocalDateTime;
 import java.util.HashMap;
@@ -104,9 +105,8 @@ public abstract class Account implements AccountOperations, Serializable {
         map.put("upiId", upiId != null ? upiId : (accountNumber + "@novabank"));
         map.put("nomineeName", nomineeName != null ? nomineeName : "Not Nominated");
         map.put("createdAt", createdAt);
-        map.put("cardNumber", cardNumber);
+        map.put("cardNumber", SecurityUtil.maskCardNumber(cardNumber));
         map.put("cardExpiry", cardExpiry);
-        map.put("cardCvv", cardCvv);
         map.put("cardFrozen", cardFrozen);
         return map;
     }
@@ -148,8 +148,8 @@ public abstract class Account implements AccountOperations, Serializable {
     public String getCardExpiry() { return cardExpiry; }
     public void setCardExpiry(String cardExpiry) { this.cardExpiry = cardExpiry; }
 
-    public String getCardCvv() { return cardCvv; }
-    public void setCardCvv(String cardCvv) { this.cardCvv = cardCvv; }
+    public String getCardCvv() { return null; }
+    public void setCardCvv(String cardCvv) { this.cardCvv = null; }
 
     public boolean isCardFrozen() { return cardFrozen; }
     public void setCardFrozen(boolean cardFrozen) { this.cardFrozen = cardFrozen; }

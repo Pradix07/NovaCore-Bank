@@ -28,15 +28,25 @@ public class TransactionDAOImpl implements TransactionDAO {
 
     @Override
     public boolean save(Transaction tx) throws DatabaseException {
+        Connection conn = null;
+        try {
+            conn = dbManager.getConnection();
+            return save(conn, tx);
+        } catch (SQLException e) {
+            throw new DatabaseException("Error saving transaction: " + e.getMessage(), e);
+        } finally {
+            DBConnectionManager.closeConnection(conn);
+        }
+    }
+
+    /**
+     * Saves a transaction using a caller-managed JDBC Connection (participates in external transaction).
+     */
+    public boolean save(Connection conn, Transaction tx) throws SQLException {
         String sql = "INSERT INTO transactions (id, source_account, destination_account, customer_id, "
                 + "amount, currency, type, status, description, balance_after, reference_number, timestamp) "
                 + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-
-        Connection conn = null;
-        PreparedStatement pstmt = null;
-        try {
-            conn = dbManager.getConnection();
-            pstmt = conn.prepareStatement(sql);
+        try (PreparedStatement pstmt = conn.prepareStatement(sql)) {
             pstmt.setString(1, tx.getId());
             pstmt.setString(2, tx.getFromAccount());
             pstmt.setString(3, tx.getToAccount());
@@ -49,13 +59,7 @@ public class TransactionDAOImpl implements TransactionDAO {
             pstmt.setDouble(10, tx.getBalanceAfter());
             pstmt.setString(11, tx.getReferenceNumber());
             pstmt.setString(12, tx.getTimestamp());
-
             return pstmt.executeUpdate() > 0;
-
-        } catch (SQLException e) {
-            throw new DatabaseException("Error saving transaction: " + e.getMessage(), e);
-        } finally {
-            DBConnectionManager.closeResources(conn, pstmt);
         }
     }
 
@@ -84,7 +88,7 @@ public class TransactionDAOImpl implements TransactionDAO {
 
     @Override
     public List<Transaction> findByAccountNumber(String accountNumber, int limit) throws DatabaseException {
-        String sql = "SELECT * FROM transactions WHERE source_account = ? OR destination_account = ? ORDER BY timestamp DESC LIMIT ?";
+        String sql = "SELECT * FROM transactions WHERE source_account = ? OR destination_account = ? ORDER BY timestamp DESC, rowid DESC LIMIT ?";
         List<Transaction> list = new ArrayList<>();
         Connection conn = null;
         PreparedStatement pstmt = null;

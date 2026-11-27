@@ -32,97 +32,44 @@ public class AccountDAOImpl implements AccountDAO {
 
     @Override
     public boolean save(Account account) throws DatabaseException {
+        Connection conn = null;
+        try {
+            conn = dbManager.getConnection();
+            return save(conn, account);
+        } catch (SQLException e) {
+            throw new DatabaseException("Error inserting account into database: " + e.getMessage(), e);
+        } finally {
+            DBConnectionManager.closeConnection(conn);
+        }
+    }
+
+    /**
+     * Inserts an account using a caller-managed JDBC Connection (participates in external transaction).
+     */
+    public boolean save(Connection conn, Account account) throws SQLException {
         String sql = "INSERT INTO accounts (account_number, customer_id, account_type, balance, currency, "
                 + "status, interest_rate, minimum_balance, overdraft_limit, max_withdraw_limit, max_balance_limit, "
                 + "ifsc_code, branch_name, upi_id, nominee_name, trade_license_or_gst, business_name, "
                 + "institution_name, student_id, card_number, card_expiry, card_cvv, card_frozen, created_at) "
                 + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-
-        Connection conn = null;
-        PreparedStatement pstmt = null;
-        try {
-            conn = dbManager.getConnection();
-            pstmt = conn.prepareStatement(sql);
+        try (PreparedStatement pstmt = conn.prepareStatement(sql)) {
             pstmt.setString(1, account.getAccountNumber());
             pstmt.setString(2, account.getCustomerId());
             pstmt.setString(3, account.getAccountType());
             pstmt.setDouble(4, account.getBalance());
             pstmt.setString(5, account.getCurrency());
             pstmt.setString(6, account.getStatus());
-
-            if (account instanceof SavingsAccount) {
-                SavingsAccount sa = (SavingsAccount) account;
-                pstmt.setDouble(7, sa.getInterestRate());
-                pstmt.setDouble(8, sa.getMinimumBalance());
-                pstmt.setDouble(9, 0.0);
-                pstmt.setDouble(10, sa.getMaxWithdrawLimit());
-                pstmt.setDouble(11, 0.0);
-                pstmt.setString(16, null);
-                pstmt.setString(17, null);
-                pstmt.setString(18, null);
-                pstmt.setString(19, null);
-            } else if (account instanceof CurrentAccount) {
-                CurrentAccount ca = (CurrentAccount) account;
-                pstmt.setDouble(7, 0.0);
-                pstmt.setDouble(8, ca.getMinimumBalance());
-                pstmt.setDouble(9, ca.getOverdraftLimit());
-                pstmt.setDouble(10, 0.0);
-                pstmt.setDouble(11, 0.0);
-                pstmt.setString(16, ca.getTradeLicenseOrGst());
-                pstmt.setString(17, ca.getBusinessName());
-                pstmt.setString(18, null);
-                pstmt.setString(19, null);
-            } else if (account instanceof StudentAccount) {
-                StudentAccount sta = (StudentAccount) account;
-                pstmt.setDouble(7, sta.getInterestRate());
-                pstmt.setDouble(8, sta.getMinimumBalance());
-                pstmt.setDouble(9, 0.0);
-                pstmt.setDouble(10, sta.getMaxWithdrawLimit());
-                pstmt.setDouble(11, sta.getMaxBalanceLimit());
-                pstmt.setString(16, null);
-                pstmt.setString(17, null);
-                pstmt.setString(18, sta.getInstitutionName());
-                pstmt.setString(19, sta.getStudentId());
-            } else if (account instanceof CheckingAccount) {
-                CheckingAccount ca = (CheckingAccount) account;
-                pstmt.setDouble(7, 0.0);
-                pstmt.setDouble(8, 0.0);
-                pstmt.setDouble(9, ca.getOverdraftLimit());
-                pstmt.setDouble(10, 0.0);
-                pstmt.setDouble(11, 0.0);
-                pstmt.setString(16, null);
-                pstmt.setString(17, null);
-                pstmt.setString(18, null);
-                pstmt.setString(19, null);
-            } else {
-                pstmt.setDouble(7, 0.0);
-                pstmt.setDouble(8, 0.0);
-                pstmt.setDouble(9, 0.0);
-                pstmt.setDouble(10, 0.0);
-                pstmt.setDouble(11, 0.0);
-                pstmt.setString(16, null);
-                pstmt.setString(17, null);
-                pstmt.setString(18, null);
-                pstmt.setString(19, null);
-            }
-
+            bindSubtypeColumns(pstmt, account, 7, 16);
             pstmt.setString(12, account.getIfscCode());
             pstmt.setString(13, account.getBranchName());
             pstmt.setString(14, account.getUpiId());
             pstmt.setString(15, account.getNomineeName());
-
             pstmt.setString(20, account.getCardNumber());
             pstmt.setString(21, account.getCardExpiry());
-            pstmt.setString(22, account.getCardCvv());
+            pstmt.setString(22, null); // Never persist CVV
             pstmt.setBoolean(23, account.isCardFrozen());
             pstmt.setString(24, account.getCreatedAt());
-
             return pstmt.executeUpdate() > 0;
-
-        } catch (SQLException e) {
-            throw new DatabaseException("Error inserting account into database: " + e.getMessage(), e);
-        } finally {
-            DBConnectionManager.closeResources(conn, pstmt);
         }
     }
 
@@ -198,107 +145,122 @@ public class AccountDAOImpl implements AccountDAO {
 
     @Override
     public boolean update(Account account) throws DatabaseException {
+        Connection conn = null;
+        try {
+            conn = dbManager.getConnection();
+            return update(conn, account);
+        } catch (SQLException e) {
+            throw new DatabaseException("Error updating account: " + e.getMessage(), e);
+        } finally {
+            DBConnectionManager.closeConnection(conn);
+        }
+    }
+
+    /**
+     * Updates an account using a caller-managed JDBC Connection (participates in external transaction).
+     */
+    public boolean update(Connection conn, Account account) throws SQLException {
         String sql = "UPDATE accounts SET balance = ?, status = ?, interest_rate = ?, minimum_balance = ?, "
                 + "overdraft_limit = ?, max_withdraw_limit = ?, max_balance_limit = ?, ifsc_code = ?, branch_name = ?, "
                 + "upi_id = ?, nominee_name = ?, trade_license_or_gst = ?, business_name = ?, institution_name = ?, "
                 + "student_id = ?, card_number = ?, card_expiry = ?, card_cvv = ?, card_frozen = ? WHERE account_number = ?";
-        Connection conn = null;
-        PreparedStatement pstmt = null;
-        try {
-            conn = dbManager.getConnection();
-            pstmt = conn.prepareStatement(sql);
+        try (PreparedStatement pstmt = conn.prepareStatement(sql)) {
             pstmt.setDouble(1, account.getBalance());
             pstmt.setString(2, account.getStatus());
-
-            if (account instanceof SavingsAccount) {
-                SavingsAccount sa = (SavingsAccount) account;
-                pstmt.setDouble(3, sa.getInterestRate());
-                pstmt.setDouble(4, sa.getMinimumBalance());
-                pstmt.setDouble(5, 0.0);
-                pstmt.setDouble(6, sa.getMaxWithdrawLimit());
-                pstmt.setDouble(7, 0.0);
-                pstmt.setString(12, null);
-                pstmt.setString(13, null);
-                pstmt.setString(14, null);
-                pstmt.setString(15, null);
-            } else if (account instanceof CurrentAccount) {
-                CurrentAccount ca = (CurrentAccount) account;
-                pstmt.setDouble(3, 0.0);
-                pstmt.setDouble(4, ca.getMinimumBalance());
-                pstmt.setDouble(5, ca.getOverdraftLimit());
-                pstmt.setDouble(6, 0.0);
-                pstmt.setDouble(7, 0.0);
-                pstmt.setString(12, ca.getTradeLicenseOrGst());
-                pstmt.setString(13, ca.getBusinessName());
-                pstmt.setString(14, null);
-                pstmt.setString(15, null);
-            } else if (account instanceof StudentAccount) {
-                StudentAccount sta = (StudentAccount) account;
-                pstmt.setDouble(3, sta.getInterestRate());
-                pstmt.setDouble(4, sta.getMinimumBalance());
-                pstmt.setDouble(5, 0.0);
-                pstmt.setDouble(6, sta.getMaxWithdrawLimit());
-                pstmt.setDouble(7, sta.getMaxBalanceLimit());
-                pstmt.setString(12, null);
-                pstmt.setString(13, null);
-                pstmt.setString(14, sta.getInstitutionName());
-                pstmt.setString(15, sta.getStudentId());
-            } else if (account instanceof CheckingAccount) {
-                CheckingAccount ca = (CheckingAccount) account;
-                pstmt.setDouble(3, 0.0);
-                pstmt.setDouble(4, 0.0);
-                pstmt.setDouble(5, ca.getOverdraftLimit());
-                pstmt.setDouble(6, 0.0);
-                pstmt.setDouble(7, 0.0);
-                pstmt.setString(12, null);
-                pstmt.setString(13, null);
-                pstmt.setString(14, null);
-                pstmt.setString(15, null);
-            } else {
-                pstmt.setDouble(3, 0.0);
-                pstmt.setDouble(4, 0.0);
-                pstmt.setDouble(5, 0.0);
-                pstmt.setDouble(6, 0.0);
-                pstmt.setDouble(7, 0.0);
-                pstmt.setString(12, null);
-                pstmt.setString(13, null);
-                pstmt.setString(14, null);
-                pstmt.setString(15, null);
-            }
-
+            bindSubtypeColumns(pstmt, account, 3, 12);
             pstmt.setString(8, account.getIfscCode());
             pstmt.setString(9, account.getBranchName());
             pstmt.setString(10, account.getUpiId());
             pstmt.setString(11, account.getNomineeName());
-
             pstmt.setString(16, account.getCardNumber());
             pstmt.setString(17, account.getCardExpiry());
-            pstmt.setString(18, account.getCardCvv());
+            pstmt.setString(18, null); // Never persist CVV
             pstmt.setBoolean(19, account.isCardFrozen());
             pstmt.setString(20, account.getAccountNumber());
             return pstmt.executeUpdate() > 0;
-        } catch (SQLException e) {
-            throw new DatabaseException("Error updating account: " + e.getMessage(), e);
-        } finally {
-            DBConnectionManager.closeResources(conn, pstmt);
+        }
+    }
+
+    private void bindSubtypeColumns(PreparedStatement pstmt, Account account, int rateIdx, int gstIdx) throws SQLException {
+        if (account instanceof SavingsAccount) {
+            SavingsAccount sa = (SavingsAccount) account;
+            pstmt.setDouble(rateIdx, sa.getInterestRate());
+            pstmt.setDouble(rateIdx + 1, sa.getMinimumBalance());
+            pstmt.setDouble(rateIdx + 2, 0.0);
+            pstmt.setDouble(rateIdx + 3, sa.getMaxWithdrawLimit());
+            pstmt.setDouble(rateIdx + 4, 0.0);
+            pstmt.setString(gstIdx, null);
+            pstmt.setString(gstIdx + 1, null);
+            pstmt.setString(gstIdx + 2, null);
+            pstmt.setString(gstIdx + 3, null);
+        } else if (account instanceof CurrentAccount) {
+            CurrentAccount ca = (CurrentAccount) account;
+            pstmt.setDouble(rateIdx, 0.0);
+            pstmt.setDouble(rateIdx + 1, ca.getMinimumBalance());
+            pstmt.setDouble(rateIdx + 2, ca.getOverdraftLimit());
+            pstmt.setDouble(rateIdx + 3, 0.0);
+            pstmt.setDouble(rateIdx + 4, 0.0);
+            pstmt.setString(gstIdx, ca.getTradeLicenseOrGst());
+            pstmt.setString(gstIdx + 1, ca.getBusinessName());
+            pstmt.setString(gstIdx + 2, null);
+            pstmt.setString(gstIdx + 3, null);
+        } else if (account instanceof StudentAccount) {
+            StudentAccount sta = (StudentAccount) account;
+            pstmt.setDouble(rateIdx, sta.getInterestRate());
+            pstmt.setDouble(rateIdx + 1, sta.getMinimumBalance());
+            pstmt.setDouble(rateIdx + 2, 0.0);
+            pstmt.setDouble(rateIdx + 3, sta.getMaxWithdrawLimit());
+            pstmt.setDouble(rateIdx + 4, sta.getMaxBalanceLimit());
+            pstmt.setString(gstIdx, null);
+            pstmt.setString(gstIdx + 1, null);
+            pstmt.setString(gstIdx + 2, sta.getInstitutionName());
+            pstmt.setString(gstIdx + 3, sta.getStudentId());
+        } else if (account instanceof CheckingAccount) {
+            CheckingAccount ca = (CheckingAccount) account;
+            pstmt.setDouble(rateIdx, 0.0);
+            pstmt.setDouble(rateIdx + 1, 0.0);
+            pstmt.setDouble(rateIdx + 2, ca.getOverdraftLimit());
+            pstmt.setDouble(rateIdx + 3, 0.0);
+            pstmt.setDouble(rateIdx + 4, 0.0);
+            pstmt.setString(gstIdx, null);
+            pstmt.setString(gstIdx + 1, null);
+            pstmt.setString(gstIdx + 2, null);
+            pstmt.setString(gstIdx + 3, null);
+        } else {
+            pstmt.setDouble(rateIdx, 0.0);
+            pstmt.setDouble(rateIdx + 1, 0.0);
+            pstmt.setDouble(rateIdx + 2, 0.0);
+            pstmt.setDouble(rateIdx + 3, 0.0);
+            pstmt.setDouble(rateIdx + 4, 0.0);
+            pstmt.setString(gstIdx, null);
+            pstmt.setString(gstIdx + 1, null);
+            pstmt.setString(gstIdx + 2, null);
+            pstmt.setString(gstIdx + 3, null);
         }
     }
 
     @Override
     public boolean updateBalance(String accountNumber, double newBalance) throws DatabaseException {
-        String sql = "UPDATE accounts SET balance = ? WHERE account_number = ?";
         Connection conn = null;
-        PreparedStatement pstmt = null;
         try {
             conn = dbManager.getConnection();
-            pstmt = conn.prepareStatement(sql);
-            pstmt.setDouble(1, newBalance);
-            pstmt.setString(2, accountNumber);
-            return pstmt.executeUpdate() > 0;
+            return updateBalance(conn, accountNumber, newBalance);
         } catch (SQLException e) {
             throw new DatabaseException("Error updating balance: " + e.getMessage(), e);
         } finally {
-            DBConnectionManager.closeResources(conn, pstmt);
+            DBConnectionManager.closeConnection(conn);
+        }
+    }
+
+    /**
+     * Updates an account balance using a caller-managed JDBC Connection.
+     */
+    public boolean updateBalance(Connection conn, String accountNumber, double newBalance) throws SQLException {
+        String sql = "UPDATE accounts SET balance = ? WHERE account_number = ?";
+        try (PreparedStatement pstmt = conn.prepareStatement(sql)) {
+            pstmt.setDouble(1, newBalance);
+            pstmt.setString(2, accountNumber);
+            return pstmt.executeUpdate() > 0;
         }
     }
 
@@ -392,7 +354,7 @@ public class AccountDAOImpl implements AccountDAO {
 
         account.setCardNumber(rs.getString("card_number"));
         account.setCardExpiry(rs.getString("card_expiry"));
-        account.setCardCvv(rs.getString("card_cvv"));
+        account.setCardCvv(null); // Never load or expose CVV
         account.setCardFrozen(rs.getBoolean("card_frozen"));
         account.setCreatedAt(rs.getString("created_at"));
         return account;

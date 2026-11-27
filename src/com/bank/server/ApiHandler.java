@@ -33,10 +33,28 @@ public class ApiHandler implements HttpHandler {
     private final BankingService bankingService = new BankingService();
     private final AdminService adminService = new AdminService();
 
+    private static final Set<String> TRUSTED_ORIGINS = Set.of(
+            "http://localhost:8080",
+            "http://127.0.0.1:8080",
+            "http://localhost:8085",
+            "http://127.0.0.1:8085"
+    );
+
+    private boolean isTrustedOrigin(String origin) {
+        if (origin == null || origin.isEmpty()) return false;
+        if (TRUSTED_ORIGINS.contains(origin)) return true;
+        return origin.matches("^https?://(localhost|127\\.0\\.0\\.1)(:\\d+)?$");
+    }
+
     @Override
     public void handle(HttpExchange exchange) throws IOException {
-        // Enable CORS for cross-origin browser interactions
-        exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+        // Enforce CORS only for trusted origins
+        String origin = exchange.getRequestHeaders().getFirst("Origin");
+        if (isTrustedOrigin(origin)) {
+            exchange.getResponseHeaders().set("Access-Control-Allow-Origin", origin);
+            exchange.getResponseHeaders().set("Vary", "Origin");
+            exchange.getResponseHeaders().set("Access-Control-Allow-Credentials", "true");
+        }
         exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
         exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type, Authorization");
 
@@ -62,7 +80,7 @@ public class ApiHandler implements HttpHandler {
             sendError(exchange, be.getStatusCode(), be.getMessage());
         } catch (Exception e) {
             e.printStackTrace();
-            sendError(exchange, 500, "Internal Server Error: " + e.getMessage());
+            sendError(exchange, 500, "Internal Server Error");
         }
     }
 
@@ -108,6 +126,9 @@ public class ApiHandler implements HttpHandler {
 
     private void handleCustomer(HttpExchange exchange, String path, String method) throws IOException {
         User user = requireUser(exchange);
+        if (!"CUSTOMER".equalsIgnoreCase(user.getRole())) {
+            throw new UnauthorizedException("Customer role access is required.");
+        }
 
         if ("/api/customer/overview".equals(path) && "GET".equalsIgnoreCase(method)) {
             Map<String, Object> res = accountService.getCustomerDashboardOverview(user.getId());
@@ -283,13 +304,6 @@ public class ApiHandler implements HttpHandler {
         String authHeader = exchange.getRequestHeaders().getFirst("Authorization");
         if (authHeader != null && authHeader.startsWith("Bearer ")) {
             return authHeader.substring(7).trim();
-        }
-        String query = exchange.getRequestURI().getQuery();
-        if (query != null) {
-            Map<String, String> params = parseQueryParams(query);
-            if (params.containsKey("token")) {
-                return params.get("token");
-            }
         }
         return null;
     }

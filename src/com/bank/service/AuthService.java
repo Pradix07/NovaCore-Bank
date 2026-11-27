@@ -45,6 +45,11 @@ public class AuthService implements IAuthService {
             throw new AuthenticationException("Invalid username or password.");
         }
 
+        // Transparently upgrade legacy SHA-256 password hash to BCrypt after verification
+        if (SecurityUtil.needsRehash(user.getPasswordHash())) {
+            user.setPasswordHash(SecurityUtil.hashPassword(password));
+        }
+
         user.setLastLogin(LocalDateTime.now().toString());
         dataStore.updateUser(user);
         String token = UUID.randomUUID().toString();
@@ -95,11 +100,12 @@ public class AuthService implements IAuthService {
 
         String custId = SecurityUtil.generateId("USR-CUST");
         String passwordHash = SecurityUtil.hashPassword(password);
+        String hashedPin = SecurityUtil.hashPin("1234");
         String pan = (panOrTaxId != null && !panOrTaxId.trim().isEmpty()) ? panOrTaxId.trim().toUpperCase() : "AAAPA1234B";
         String aadhaar = (aadhaarNumber != null && !aadhaarNumber.trim().isEmpty()) ? aadhaarNumber.trim() : "XXXX-XXXX-9876";
         String upi = username.trim().toLowerCase() + "@novabank";
 
-        Customer customer = new Customer(custId, username.trim(), passwordHash, fullName.trim(), email.trim(), phone != null ? phone.trim() : "+91-9876543210", address != null ? address.trim() : "Mumbai, Maharashtra", pan, aadhaar, upi, "1234");
+        Customer customer = new Customer(custId, username.trim(), passwordHash, fullName.trim(), email.trim(), phone != null ? phone.trim() : "+91-9876543210", address != null ? address.trim() : "Mumbai, Maharashtra", pan, aadhaar, upi, hashedPin);
 
         // Determine Account Type (SAVINGS, CURRENT, STUDENT)
         String accType = (initialAccountType != null) ? initialAccountType.toUpperCase().trim() : "SAVINGS";
@@ -130,13 +136,7 @@ public class AuthService implements IAuthService {
 
         account.setCardNumber(SecurityUtil.generateCardNumber());
         account.setCardExpiry(SecurityUtil.generateCardExpiry());
-        account.setCardCvv(SecurityUtil.generateCvv());
         account.setUpiId(upi);
-
-        customer.addAccountNumber(account.getAccountNumber());
-
-        dataStore.addUser(customer);
-        dataStore.addAccount(account);
 
         // Initial deposit transaction
         Transaction initialTx = new Transaction(
@@ -150,10 +150,8 @@ public class AuthService implements IAuthService {
                 custId,
                 SecurityUtil.generateReferenceNumber()
         );
-        dataStore.addTransaction(initialTx);
 
-        // Audit Log
-        dataStore.addAuditLog(new AuditLog(
+        AuditLog auditLog = new AuditLog(
                 SecurityUtil.generateId("LOG"),
                 custId,
                 fullName,
@@ -161,8 +159,9 @@ public class AuthService implements IAuthService {
                 "ACCOUNT_REGISTERED",
                 "New customer onboarded with initial " + accType + " account #" + accNum + " (₹" + String.format("%,.2f", deposit) + ", IFSC: " + account.getIfscCode() + ", PAN: " + pan + ")",
                 "127.0.0.1"
-        ));
+        );
 
+        dataStore.commitCustomerRegistration(customer, account, initialTx, auditLog);
         dataStore.saveToFile();
 
         String token = UUID.randomUUID().toString();

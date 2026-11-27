@@ -148,6 +148,11 @@ public class LoginFrame extends JFrame {
             return;
         }
 
+        if (SecurityUtil.needsRehash(user.getPasswordHash())) {
+            user.setPasswordHash(SecurityUtil.hashPassword(password));
+            DataStore.getInstance().updateUser(user);
+        }
+
         lblStatus.setText(" ");
         GUIForm.showMenu(user.getFullName(), user.getRole());
     }

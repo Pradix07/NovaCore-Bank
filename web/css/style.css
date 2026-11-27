@@ -41,6 +41,12 @@
   font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
 }
 
+svg {
+  max-width: 100%;
+  display: inline-block;
+  vertical-align: middle;
+}
+
 body {
   background-color: var(--bg-primary);
   color: var(--text-main);

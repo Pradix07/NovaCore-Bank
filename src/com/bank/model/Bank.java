@@ -6,6 +6,7 @@ import com.bank.exceptions.InvalidAmountException;
 import com.bank.exceptions.MaxBalanceLimitException;
 import com.bank.exceptions.MaxWithdrawLimitException;
 import com.bank.repository.DataStore;
+import com.bank.util.SecurityUtil;
 
 import java.io.Serializable;
 import java.util.ArrayList;
@@ -111,9 +112,16 @@ public class Bank implements Serializable {
     }
 
     /**
-     * Deposits funds into an account.
+     * Deposits funds into an account and atomically records a DEPOSIT transaction.
      */
     public void deposit(String accountNumber, double amount) throws InvalidAmountException, AccountNotFoundException {
+        deposit(accountNumber, amount, "Branch Cash Deposit (Desktop)");
+    }
+
+    /**
+     * Deposits funds into an account with a memo and atomically records a DEPOSIT transaction.
+     */
+    public void deposit(String accountNumber, double amount, String memo) throws InvalidAmountException, AccountNotFoundException {
         if (amount <= 0) {
             throw new InvalidAmountException("Deposit amount must be greater than zero. Received: ₹" + amount);
         }
@@ -121,15 +129,44 @@ public class Bank implements Serializable {
         if (acc == null) {
             throw new AccountNotFoundException("Account number '" + accountNumber + "' does not exist in NovaCore Bank of India.");
         }
-        acc.deposit(amount);
-        DataStore.getInstance().updateAccount(acc);
-        DataStore.getInstance().saveToFile();
+        String description = (memo != null && !memo.trim().isEmpty()) ? memo.trim() : "Branch Cash Deposit (Desktop)";
+        acc.getLock().lock();
+        double prevBalance = acc.getBalance();
+        try {
+            acc.deposit(amount);
+            Transaction tx = new Transaction(
+                    SecurityUtil.generateId("TXN"),
+                    TransactionType.DEPOSIT,
+                    amount,
+                    "BRANCH_TELLER_DESK",
+                    acc.getAccountNumber(),
+                    description + " [IFSC: " + acc.getIfscCode() + "]",
+                    acc.getBalance(),
+                    acc.getCustomerId(),
+                    "DEP" + SecurityUtil.generateReferenceNumber().replace("-", "").substring(0, 10)
+            );
+            DataStore.getInstance().commitAccountBalanceChange(acc, tx, null);
+            DataStore.getInstance().saveToFile();
+        } catch (RuntimeException e) {
+            acc.setBalance(prevBalance);
+            throw e;
+        } finally {
+            acc.getLock().unlock();
+        }
     }
 
     /**
-     * Withdraws funds from an account.
+     * Withdraws funds from an account and atomically records a WITHDRAWAL transaction.
      */
     public void withdraw(String accountNumber, double amount)
+            throws AccountNotFoundException, InvalidAmountException, InsufficientFundsException, MaxWithdrawLimitException, MaxBalanceLimitException {
+        withdraw(accountNumber, amount, "Branch ATM / Counter Withdrawal (Desktop)");
+    }
+
+    /**
+     * Withdraws funds from an account with a memo and atomically records a WITHDRAWAL transaction.
+     */
+    public void withdraw(String accountNumber, double amount, String memo)
             throws AccountNotFoundException, InvalidAmountException, InsufficientFundsException, MaxWithdrawLimitException, MaxBalanceLimitException {
         if (amount <= 0) {
             throw new InvalidAmountException("Withdrawal amount must be greater than zero. Received: ₹" + amount);
@@ -138,9 +175,30 @@ public class Bank implements Serializable {
         if (acc == null) {
             throw new AccountNotFoundException("Account number '" + accountNumber + "' does not exist in NovaCore Bank of India.");
         }
-        acc.withdraw(amount);
-        DataStore.getInstance().updateAccount(acc);
-        DataStore.getInstance().saveToFile();
+        String description = (memo != null && !memo.trim().isEmpty()) ? memo.trim() : "Branch ATM / Counter Withdrawal (Desktop)";
+        acc.getLock().lock();
+        double prevBalance = acc.getBalance();
+        try {
+            acc.withdraw(amount);
+            Transaction tx = new Transaction(
+                    SecurityUtil.generateId("TXN"),
+                    TransactionType.WITHDRAWAL,
+                    amount,
+                    acc.getAccountNumber(),
+                    "BRANCH_ATM_COUNTER",
+                    description,
+                    acc.getBalance(),
+                    acc.getCustomerId(),
+                    "ATM" + SecurityUtil.generateReferenceNumber().replace("-", "").substring(0, 10)
+            );
+            DataStore.getInstance().commitAccountBalanceChange(acc, tx, null);
+            DataStore.getInstance().saveToFile();
+        } catch (RuntimeException e) {
+            acc.setBalance(prevBalance);
+            throw e;
+        } finally {
+            acc.getLock().unlock();
+        }
     }
 
     /**

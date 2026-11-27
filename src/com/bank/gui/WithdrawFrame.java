@@ -104,8 +104,9 @@ public class WithdrawFrame extends JFrame {
             }
             String accNum = sel.split(" ")[0].trim();
             double amt = Double.parseDouble(txtAmount.getText().trim());
+            String memo = txtMemo.getText().trim();
 
-            GUIForm.bank.withdraw(accNum, amt);
+            GUIForm.bank.withdraw(accNum, amt, memo);
 
             Account updated = GUIForm.bank.findAccount(accNum);
             lblResult.setForeground(new Color(16, 185, 129));

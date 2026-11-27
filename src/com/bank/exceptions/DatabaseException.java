@@ -8,11 +8,11 @@ package com.bank.exceptions;
 public class DatabaseException extends BankingException {
     
     public DatabaseException(String message) {
-        super(message);
+        super(message, 500);
     }
 
     public DatabaseException(String message, Throwable cause) {
-        super(message + (cause != null ? ": " + cause.getMessage() : ""));
+        super(message + (cause != null ? ": " + cause.getMessage() : ""), 500);
         if (cause != null) {
             initCause(cause);
         }
