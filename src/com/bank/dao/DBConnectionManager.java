@@ -106,6 +106,7 @@ public class DBConnectionManager {
                 try (Statement stmt = conn.createStatement()) {
                     stmt.execute("PRAGMA foreign_keys = ON;");
                     stmt.execute("PRAGMA journal_mode = WAL;");
+                    stmt.execute("PRAGMA busy_timeout = 5000;");
                 } catch (SQLException ignored) {}
             }
             return conn;
@@ -115,11 +116,30 @@ public class DBConnectionManager {
     }
 
     /**
+     * Safely rolls back an active JDBC transaction.
+     * @param conn Connection to roll back
+     */
+    public static void rollbackQuietly(Connection conn) {
+        if (conn != null) {
+            try {
+                if (!conn.getAutoCommit()) {
+                    conn.rollback();
+                }
+            } catch (SQLException ignored) {}
+        }
+    }
+
+    /**
      * Safely closes a JDBC Connection.
      * @param conn Connection to close
      */
     public static void closeConnection(Connection conn) {
         if (conn != null) {
+            try {
+                if (!conn.getAutoCommit()) {
+                    conn.setAutoCommit(true);
+                }
+            } catch (SQLException ignored) {}
             try {
                 conn.close();
             } catch (SQLException ignored) {}

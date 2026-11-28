@@ -2,6 +2,7 @@ package com.bank.repository;
 
 import com.bank.dao.*;
 import com.bank.dao.impl.*;
+import com.bank.exceptions.DatabaseException;
 import com.bank.model.*;
 import com.bank.util.SecurityUtil;
 
@@ -26,12 +27,17 @@ public class DataStore {
     private static DataStore instance;
 
     // DAO Layer
-    private final UserDAO userDAO = new UserDAOImpl();
-    private final AccountDAO accountDAO = new AccountDAOImpl();
-    private final TransactionDAO transactionDAO = new TransactionDAOImpl();
-    private final LoanDAO loanDAO = new LoanDAOImpl();
-    private final AuditLogDAO auditLogDAO = new AuditLogDAOImpl();
+    private final UserDAOImpl userDAO = new UserDAOImpl();
+    private final AccountDAOImpl accountDAO = new AccountDAOImpl();
+    private final TransactionDAOImpl transactionDAO = new TransactionDAOImpl();
+    private final LoanDAOImpl loanDAO = new LoanDAOImpl();
+    private final AuditLogDAOImpl auditLogDAO = new AuditLogDAOImpl();
     private final DBConnectionManager dbManager = DBConnectionManager.getInstance();
+
+    @FunctionalInterface
+    public interface SqlWork<T> {
+        T execute(Connection conn) throws SQLException;
+    }
 
     // In-memory cache for fast lookups & thread safety
     private final Map<String, User> usersById = new ConcurrentHashMap<>();
@@ -63,9 +69,8 @@ public class DataStore {
             DatabaseInitializer.initializeDatabase();
             loadFromDatabase();
         } catch (Exception e) {
-            System.err.println("[DataStore] Warning during database initialization: " + e.getMessage());
-            e.printStackTrace();
-            seedInitialData();
+            System.err.println("[DataStore] Error during database initialization: " + e.getMessage());
+            throw new DatabaseException("Failed to initialize banking database: " + e.getMessage(), e);
         }
     }
 
@@ -123,6 +128,9 @@ public class DataStore {
             // 7. Load Settings
             loadSettingsFromDB();
 
+            // 8. One-time safe security migration (scrub persisted CVVs, hash legacy plaintext PINs)
+            migrateSecurityRecords();
+
             System.out.println("[DataStore] Successfully loaded: " + usersById.size() + " users, "
                     + accountsByNumber.size() + " accounts, " + transactions.size() + " transactions, "
                     + loans.size() + " loans, " + investments.size() + " investments, "
@@ -130,7 +138,7 @@ public class DataStore {
 
         } catch (Exception e) {
             System.err.println("[DataStore] Error loading from SQLite: " + e.getMessage());
-            e.printStackTrace();
+            throw new DatabaseException("Error loading records from SQLite: " + e.getMessage(), e);
         } finally {
             lock.writeLock().unlock();
         }
@@ -170,7 +178,7 @@ public class DataStore {
                 "AAAPA1234B",
                 "XXXX-XXXX-9876",
                 "aarav@novabank",
-                "1234"
+                SecurityUtil.hashPin("1234")
         );
         aarav.setOccupation("Principal Cloud Architect");
         aarav.setMonthlyIncome(185000.0);
@@ -181,7 +189,6 @@ public class DataStore {
         aaravSavings.setUpiId("aarav@novabank");
         aaravSavings.setCardNumber("6080123456789012");
         aaravSavings.setCardExpiry("10/29");
-        aaravSavings.setCardCvv("742");
 
         CurrentAccount aaravCurrent = new CurrentAccount(
                 "20010002002",
@@ -198,7 +205,6 @@ public class DataStore {
         aaravCurrent.setUpiId("apextech@novabank");
         aaravCurrent.setCardNumber("6080987654321098");
         aaravCurrent.setCardExpiry("05/30");
-        aaravCurrent.setCardCvv("318");
 
         aarav.addAccountNumber(aaravSavings.getAccountNumber());
         aarav.addAccountNumber(aaravCurrent.getAccountNumber());
@@ -219,7 +225,7 @@ public class DataStore {
                 "AAAPA1234B",
                 "XXXX-XXXX-9876",
                 "aarav@novabank",
-                "1234"
+                SecurityUtil.hashPin("1234")
         );
         alexAlias.setOccupation("Principal Cloud Architect");
         alexAlias.setMonthlyIncome(185000.0);
@@ -239,7 +245,7 @@ public class DataStore {
                 "BBBPB5678C",
                 "XXXX-XXXX-5432",
                 "priya@novabank",
-                "4321"
+                SecurityUtil.hashPin("4321")
         );
         priya.setOccupation("Senior Financial Analyst");
         priya.setMonthlyIncome(145000.0);
@@ -250,7 +256,6 @@ public class DataStore {
         priyaSavings.setUpiId("priya@novabank");
         priyaSavings.setCardNumber("6080334455667788");
         priyaSavings.setCardExpiry("08/28");
-        priyaSavings.setCardCvv("905");
         priya.addAccountNumber(priyaSavings.getAccountNumber());
 
         addUser(priya);
@@ -268,7 +273,7 @@ public class DataStore {
                 "CCCPC9012D",
                 "XXXX-XXXX-1122",
                 "rohan@novabank",
-                "1122"
+                SecurityUtil.hashPin("1122")
         );
         rohan.setOccupation("Student (B.Tech Computer Science)");
         rohan.setMonthlyIncome(15000.0);
@@ -290,7 +295,6 @@ public class DataStore {
         rohanStudent.setUpiId("rohan@novabank");
         rohanStudent.setCardNumber("6080998877665544");
         rohanStudent.setCardExpiry("11/29");
-        rohanStudent.setCardCvv("442");
         rohan.addAccountNumber(rohanStudent.getAccountNumber());
 
         addUser(rohan);
@@ -336,44 +340,324 @@ public class DataStore {
         // SQLite JDBC persistence is immediate and transactional.
     }
 
+    /**
+     * Safely migrates legacy security artifacts in SQLite without losing user or account records:
+     * 1. Scrubs any persisted CVV values from accounts.card_cvv.
+     * 2. Upgrades legacy plaintext transaction PINs to salted BCrypt hashes.
+     */
+    private void migrateSecurityRecords() {
+        executeInTransaction(conn -> {
+            try (PreparedStatement scrubCvv = conn.prepareStatement(
+                    "UPDATE accounts SET card_cvv = NULL WHERE card_cvv IS NOT NULL")) {
+                int scrubbed = scrubCvv.executeUpdate();
+                if (scrubbed > 0) {
+                    System.out.println("[SecurityMigration] Scrubbed persisted CVV from " + scrubbed + " account(s).");
+                }
+            }
+            for (Account acc : accountsByNumber.values()) {
+                acc.setCardCvv(null);
+            }
+
+            int migratedPins = 0;
+            for (User u : usersById.values()) {
+                if (u instanceof Customer) {
+                    Customer cust = (Customer) u;
+                    String currentPin = cust.getSecurityPin();
+                    if (currentPin != null && !currentPin.trim().isEmpty() && !SecurityUtil.isBcryptHash(currentPin)) {
+                        String hashedPin = SecurityUtil.hashPin(currentPin);
+                        cust.setSecurityPin(hashedPin);
+                        userDAO.update(conn, cust);
+                        migratedPins++;
+                    }
+                }
+            }
+            if (migratedPins > 0) {
+                System.out.println("[SecurityMigration] Upgraded " + migratedPins + " legacy transaction PIN(s) to BCrypt.");
+            }
+            return null;
+        });
+    }
+
+    // ============================================================================
+    // ATOMIC JDBC TRANSACTION COORDINATOR
+    // ============================================================================
+    public <T> T executeInTransaction(SqlWork<T> work) throws DatabaseException {
+        lock.writeLock().lock();
+        Connection conn = null;
+        try {
+            conn = dbManager.getConnection();
+            conn.setAutoCommit(false);
+            T result = work.execute(conn);
+            conn.commit();
+            return result;
+        } catch (DatabaseException de) {
+            DBConnectionManager.rollbackQuietly(conn);
+            throw de;
+        } catch (SQLException sqle) {
+            DBConnectionManager.rollbackQuietly(conn);
+            throw new DatabaseException("Database transaction failed and was rolled back: " + sqle.getMessage(), sqle);
+        } catch (RuntimeException re) {
+            DBConnectionManager.rollbackQuietly(conn);
+            throw re;
+        } finally {
+            DBConnectionManager.closeConnection(conn);
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Atomically commits an inter-account transfer (debit + credit + 2 transaction records + audit log).
+     * In-memory caches are updated only after SQLite commit succeeds.
+     */
+    public void commitAtomicTransfer(Account fromAccount, Account toAccount,
+                                     Transaction debitTx, Transaction creditTx, AuditLog log) {
+        executeInTransaction(conn -> {
+            if (!accountDAO.update(conn, fromAccount)) {
+                throw new DatabaseException("Failed to update source account balance in database.");
+            }
+            if (!accountDAO.update(conn, toAccount)) {
+                throw new DatabaseException("Failed to update destination account balance in database.");
+            }
+            if (!transactionDAO.save(conn, debitTx)) {
+                throw new DatabaseException("Failed to record debit transaction.");
+            }
+            if (!transactionDAO.save(conn, creditTx)) {
+                throw new DatabaseException("Failed to record credit transaction.");
+            }
+            if (log != null && !auditLogDAO.save(conn, log)) {
+                throw new DatabaseException("Failed to record transfer audit log.");
+            }
+            accountsByNumber.put(fromAccount.getAccountNumber(), fromAccount);
+            accountsByNumber.put(toAccount.getAccountNumber(), toAccount);
+            transactions.add(0, creditTx);
+            transactions.add(0, debitTx);
+            if (log != null) {
+                auditLogs.add(0, log);
+            }
+            return null;
+        });
+    }
+
+    /**
+     * Atomically commits a single-account deposit or withdrawal together with its transaction record.
+     */
+    public void commitAccountBalanceChange(Account account, Transaction tx, AuditLog log) {
+        executeInTransaction(conn -> {
+            if (!accountDAO.update(conn, account)) {
+                throw new DatabaseException("Failed to update account balance in database.");
+            }
+            if (!transactionDAO.save(conn, tx)) {
+                throw new DatabaseException("Failed to record account transaction.");
+            }
+            if (log != null && !auditLogDAO.save(conn, log)) {
+                throw new DatabaseException("Failed to record audit log.");
+            }
+            accountsByNumber.put(account.getAccountNumber(), account);
+            transactions.add(0, tx);
+            if (log != null) {
+                auditLogs.add(0, log);
+            }
+            return null;
+        });
+    }
+
+    /**
+     * Atomically commits loan review (approval/rejection), optional disbursement credit, transaction, and audit log.
+     */
+    public void commitLoanReview(LoanApplication loan, Account disburseAccount, Transaction tx, AuditLog log) {
+        executeInTransaction(conn -> {
+            if (disburseAccount != null) {
+                if (!accountDAO.update(conn, disburseAccount)) {
+                    throw new DatabaseException("Failed to credit loan disbursement account.");
+                }
+            }
+            if (tx != null && !transactionDAO.save(conn, tx)) {
+                throw new DatabaseException("Failed to record loan disbursement transaction.");
+            }
+            if (!loanDAO.update(conn, loan)) {
+                throw new DatabaseException("Failed to update loan application status.");
+            }
+            if (log != null && !auditLogDAO.save(conn, log)) {
+                throw new DatabaseException("Failed to record loan review audit log.");
+            }
+            if (disburseAccount != null) {
+                accountsByNumber.put(disburseAccount.getAccountNumber(), disburseAccount);
+            }
+            if (tx != null) {
+                transactions.add(0, tx);
+            }
+            replaceLoanInCache(loan);
+            if (log != null) {
+                auditLogs.add(0, log);
+            }
+            return null;
+        });
+    }
+
+    /**
+     * Atomically commits a loan EMI debit, loan repayment progress update, and transaction record.
+     */
+    public void commitLoanEmiPayment(LoanApplication loan, Account account, Transaction tx) {
+        executeInTransaction(conn -> {
+            if (!accountDAO.update(conn, account)) {
+                throw new DatabaseException("Failed to debit account for loan EMI.");
+            }
+            if (!loanDAO.update(conn, loan)) {
+                throw new DatabaseException("Failed to update loan repayment schedule.");
+            }
+            if (!transactionDAO.save(conn, tx)) {
+                throw new DatabaseException("Failed to record loan EMI transaction.");
+            }
+            accountsByNumber.put(account.getAccountNumber(), account);
+            replaceLoanInCache(loan);
+            transactions.add(0, tx);
+            return null;
+        });
+    }
+
+    /**
+     * Atomically commits investment creation (account debit + investment insert + transaction + audit log).
+     */
+    public void commitInvestmentCreation(Investment investment, Account account, Transaction tx, AuditLog log) {
+        executeInTransaction(conn -> {
+            if (!accountDAO.update(conn, account)) {
+                throw new DatabaseException("Failed to debit account for investment.");
+            }
+            if (!saveInvestmentWithConn(conn, investment)) {
+                throw new DatabaseException("Failed to save investment portfolio.");
+            }
+            if (!transactionDAO.save(conn, tx)) {
+                throw new DatabaseException("Failed to record investment transaction.");
+            }
+            if (log != null && !auditLogDAO.save(conn, log)) {
+                throw new DatabaseException("Failed to record investment audit log.");
+            }
+            accountsByNumber.put(account.getAccountNumber(), account);
+            investments.add(0, investment);
+            transactions.add(0, tx);
+            if (log != null) {
+                auditLogs.add(0, log);
+            }
+            return null;
+        });
+    }
+
+    /**
+     * Atomically commits investment liquidation (account credit + investment status update + transaction).
+     */
+    public void commitInvestmentWithdrawal(Investment investment, Account account, Transaction tx) {
+        executeInTransaction(conn -> {
+            if (!accountDAO.update(conn, account)) {
+                throw new DatabaseException("Failed to credit payout account.");
+            }
+            if (!updateInvestmentWithConn(conn, investment)) {
+                throw new DatabaseException("Failed to update investment status.");
+            }
+            if (!transactionDAO.save(conn, tx)) {
+                throw new DatabaseException("Failed to record investment payout transaction.");
+            }
+            accountsByNumber.put(account.getAccountNumber(), account);
+            replaceInvestmentInCache(investment);
+            transactions.add(0, tx);
+            return null;
+        });
+    }
+
+    /**
+     * Atomically commits customer onboarding (user + initial account + opening transaction + audit log).
+     */
+    public void commitCustomerRegistration(Customer customer, Account account, Transaction initialTx, AuditLog log) {
+        executeInTransaction(conn -> {
+            if (!userDAO.save(conn, customer)) {
+                throw new DatabaseException("Failed to persist new customer.");
+            }
+            if (!accountDAO.save(conn, account)) {
+                throw new DatabaseException("Failed to persist initial bank account.");
+            }
+            if (!transactionDAO.save(conn, initialTx)) {
+                throw new DatabaseException("Failed to persist opening deposit transaction.");
+            }
+            if (log != null && !auditLogDAO.save(conn, log)) {
+                throw new DatabaseException("Failed to persist onboarding audit log.");
+            }
+            usersById.put(customer.getId(), customer);
+            usersByUsername.put(customer.getUsername().toLowerCase(), customer);
+            customer.addAccountNumber(account.getAccountNumber());
+            accountsByNumber.put(account.getAccountNumber(), account);
+            transactions.add(0, initialTx);
+            if (log != null) {
+                auditLogs.add(0, log);
+            }
+            return null;
+        });
+    }
+
+    /**
+     * Atomically updates a user's active/frozen status along with all owned accounts and audit log.
+     */
+    public void commitUserStatusChange(User user, List<Account> updatedAccounts, AuditLog log) {
+        executeInTransaction(conn -> {
+            if (!userDAO.update(conn, user)) {
+                throw new DatabaseException("Failed to update user status in database.");
+            }
+            if (updatedAccounts != null) {
+                for (Account a : updatedAccounts) {
+                    if (!accountDAO.update(conn, a)) {
+                        throw new DatabaseException("Failed to update account status for #" + a.getAccountNumber());
+                    }
+                }
+            }
+            if (log != null && !auditLogDAO.save(conn, log)) {
+                throw new DatabaseException("Failed to save user status audit log.");
+            }
+            usersById.put(user.getId(), user);
+            usersByUsername.put(user.getUsername().toLowerCase(), user);
+            if (updatedAccounts != null) {
+                for (Account a : updatedAccounts) {
+                    accountsByNumber.put(a.getAccountNumber(), a);
+                }
+            }
+            if (log != null) {
+                auditLogs.add(0, log);
+            }
+            return null;
+        });
+    }
+
     // ============================================================================
     // USER OPERATIONS (Backed by UserDAO)
     // ============================================================================
     public void addUser(User user) {
         if (user == null) return;
+        if (userDAO.findById(user.getId()).isPresent()) {
+            if (!userDAO.update(user)) {
+                throw new DatabaseException("Failed to update existing user in database.");
+            }
+        } else {
+            if (!userDAO.save(user)) {
+                throw new DatabaseException("Failed to insert user into database.");
+            }
+        }
         usersById.put(user.getId(), user);
         usersByUsername.put(user.getUsername().toLowerCase(), user);
-        try {
-            if (userDAO.findById(user.getId()).isPresent()) {
-                userDAO.update(user);
-            } else {
-                userDAO.save(user);
-            }
-        } catch (Exception e) {
-            System.err.println("[DataStore] Failed to persist user to SQLite: " + e.getMessage());
-        }
     }
 
     public void updateUser(User user) {
         if (user == null) return;
+        if (!userDAO.update(user)) {
+            throw new DatabaseException("Failed to update user in database: " + user.getId());
+        }
         usersById.put(user.getId(), user);
         usersByUsername.put(user.getUsername().toLowerCase(), user);
-        try {
-            userDAO.update(user);
-        } catch (Exception e) {
-            System.err.println("[DataStore] Failed to update user in SQLite: " + e.getMessage());
-        }
     }
 
     public void removeUser(String userId) {
+        if (!userDAO.deleteById(userId)) {
+            throw new DatabaseException("Failed to delete user from database: " + userId);
+        }
         User user = usersById.remove(userId);
         if (user != null) {
             usersByUsername.remove(user.getUsername().toLowerCase());
-        }
-        try {
-            userDAO.deleteById(userId);
-        } catch (Exception e) {
-            System.err.println("[DataStore] Failed to delete user from SQLite: " + e.getMessage());
         }
     }
 
@@ -381,14 +665,12 @@ public class DataStore {
         if (id == null) return null;
         User cached = usersById.get(id);
         if (cached != null) return cached;
-        try {
-            Optional<User> u = userDAO.findById(id);
-            if (u.isPresent()) {
-                usersById.put(u.get().getId(), u.get());
-                usersByUsername.put(u.get().getUsername().toLowerCase(), u.get());
-                return u.get();
-            }
-        } catch (Exception ignored) {}
+        Optional<User> u = userDAO.findById(id);
+        if (u.isPresent()) {
+            usersById.put(u.get().getId(), u.get());
+            usersByUsername.put(u.get().getUsername().toLowerCase(), u.get());
+            return u.get();
+        }
         return null;
     }
 
@@ -396,14 +678,12 @@ public class DataStore {
         if (username == null) return null;
         User cached = usersByUsername.get(username.toLowerCase());
         if (cached != null) return cached;
-        try {
-            Optional<User> u = userDAO.findByUsername(username);
-            if (u.isPresent()) {
-                usersById.put(u.get().getId(), u.get());
-                usersByUsername.put(u.get().getUsername().toLowerCase(), u.get());
-                return u.get();
-            }
-        } catch (Exception ignored) {}
+        Optional<User> u = userDAO.findByUsername(username);
+        if (u.isPresent()) {
+            usersById.put(u.get().getId(), u.get());
+            usersByUsername.put(u.get().getUsername().toLowerCase(), u.get());
+            return u.get();
+        }
         return null;
     }
 
@@ -416,52 +696,69 @@ public class DataStore {
     // ============================================================================
     public void addAccount(Account account) {
         if (account == null) return;
+        if (accountDAO.findById(account.getAccountNumber()).isPresent()) {
+            if (!accountDAO.update(account)) {
+                throw new DatabaseException("Failed to update existing account in database.");
+            }
+        } else {
+            if (!accountDAO.save(account)) {
+                throw new DatabaseException("Failed to insert account into database.");
+            }
+        }
         accountsByNumber.put(account.getAccountNumber(), account);
         User u = usersById.get(account.getCustomerId());
         if (u instanceof Customer) {
             ((Customer) u).addAccountNumber(account.getAccountNumber());
         }
-        try {
-            if (accountDAO.findById(account.getAccountNumber()).isPresent()) {
-                accountDAO.update(account);
-            } else {
-                accountDAO.save(account);
+    }
+
+    public void commitOpenNewAccount(Customer customer, Account account, Transaction tx, AuditLog log) {
+        executeInTransaction(conn -> {
+            if (!accountDAO.save(conn, account)) {
+                throw new DatabaseException("Failed to insert new account into database.");
             }
-        } catch (Exception e) {
-            System.err.println("[DataStore] Failed to persist account to SQLite: " + e.getMessage());
-        }
+            if (!transactionDAO.save(conn, tx)) {
+                throw new DatabaseException("Failed to record initial account deposit.");
+            }
+            if (log != null && !auditLogDAO.save(conn, log)) {
+                throw new DatabaseException("Failed to record account creation audit log.");
+            }
+            accountsByNumber.put(account.getAccountNumber(), account);
+            if (customer != null) {
+                customer.addAccountNumber(account.getAccountNumber());
+            }
+            transactions.add(0, tx);
+            if (log != null) {
+                auditLogs.add(0, log);
+            }
+            return null;
+        });
     }
 
     public void updateAccount(Account account) {
         if (account == null) return;
-        accountsByNumber.put(account.getAccountNumber(), account);
-        try {
-            accountDAO.update(account);
-        } catch (Exception e) {
-            System.err.println("[DataStore] Failed to update account in SQLite: " + e.getMessage());
+        if (!accountDAO.update(account)) {
+            throw new DatabaseException("Failed to update account in database: " + account.getAccountNumber());
         }
+        accountsByNumber.put(account.getAccountNumber(), account);
     }
 
     public void removeAccount(String accountNumber) {
-        accountsByNumber.remove(accountNumber);
-        try {
-            accountDAO.deleteById(accountNumber);
-        } catch (Exception e) {
-            System.err.println("[DataStore] Failed to delete account from SQLite: " + e.getMessage());
+        if (!accountDAO.deleteById(accountNumber)) {
+            throw new DatabaseException("Failed to delete account from database: " + accountNumber);
         }
+        accountsByNumber.remove(accountNumber);
     }
 
     public Account getAccountByNumber(String accountNumber) {
         if (accountNumber == null) return null;
         Account cached = accountsByNumber.get(accountNumber.trim());
         if (cached != null) return cached;
-        try {
-            Optional<Account> acc = accountDAO.findById(accountNumber.trim());
-            if (acc.isPresent()) {
-                accountsByNumber.put(acc.get().getAccountNumber(), acc.get());
-                return acc.get();
-            }
-        } catch (Exception ignored) {}
+        Optional<Account> acc = accountDAO.findById(accountNumber.trim());
+        if (acc.isPresent()) {
+            accountsByNumber.put(acc.get().getAccountNumber(), acc.get());
+            return acc.get();
+        }
         return null;
     }
 
@@ -484,12 +781,10 @@ public class DataStore {
     // ============================================================================
     public void addTransaction(Transaction transaction) {
         if (transaction == null) return;
-        transactions.add(0, transaction); // most recent first
-        try {
-            transactionDAO.save(transaction);
-        } catch (Exception e) {
-            System.err.println("[DataStore] Failed to persist transaction to SQLite: " + e.getMessage());
+        if (!transactionDAO.save(transaction)) {
+            throw new DatabaseException("Failed to persist transaction to database.");
         }
+        transactions.add(0, transaction); // most recent first
     }
 
     public List<Transaction> getAllTransactions() {
@@ -511,27 +806,44 @@ public class DataStore {
     // ============================================================================
     public void addLoan(LoanApplication loan) {
         if (loan == null) return;
-        loans.add(0, loan);
-        try {
-            loanDAO.save(loan);
-        } catch (Exception e) {
-            System.err.println("[DataStore] Failed to persist loan to SQLite: " + e.getMessage());
+        if (!loanDAO.save(loan)) {
+            throw new DatabaseException("Failed to persist loan application to database.");
         }
+        loans.add(0, loan);
+    }
+
+    public void addLoanWithAudit(LoanApplication loan, AuditLog log) {
+        executeInTransaction(conn -> {
+            if (!loanDAO.save(conn, loan)) {
+                throw new DatabaseException("Failed to persist loan application to database.");
+            }
+            if (log != null && !auditLogDAO.save(conn, log)) {
+                throw new DatabaseException("Failed to record loan application audit log.");
+            }
+            loans.add(0, loan);
+            if (log != null) {
+                auditLogs.add(0, log);
+            }
+            return null;
+        });
     }
 
     public void updateLoan(LoanApplication loan) {
         if (loan == null) return;
+        if (!loanDAO.update(loan)) {
+            throw new DatabaseException("Failed to update loan application in database: " + loan.getId());
+        }
+        replaceLoanInCache(loan);
+    }
+
+    private void replaceLoanInCache(LoanApplication loan) {
         for (int i = 0; i < loans.size(); i++) {
             if (loans.get(i).getId().equals(loan.getId())) {
                 loans.set(i, loan);
-                break;
+                return;
             }
         }
-        try {
-            loanDAO.update(loan);
-        } catch (Exception e) {
-            System.err.println("[DataStore] Failed to update loan in SQLite: " + e.getMessage());
-        }
+        loans.add(0, loan);
     }
 
     public List<LoanApplication> getAllLoans() {
@@ -543,11 +855,8 @@ public class DataStore {
         for (LoanApplication l : loans) {
             if (l.getId().equals(id)) return l;
         }
-        try {
-            Optional<LoanApplication> loan = loanDAO.findById(id);
-            if (loan.isPresent()) return loan.get();
-        } catch (Exception ignored) {}
-        return null;
+        Optional<LoanApplication> loan = loanDAO.findById(id);
+        return loan.orElse(null);
     }
 
     public List<LoanApplication> getLoansByCustomerId(String customerId) {
@@ -565,19 +874,24 @@ public class DataStore {
     // ============================================================================
     public void addInvestment(Investment investment) {
         if (investment == null) return;
-        investments.add(0, investment);
         saveInvestmentToDB(investment);
+        investments.add(0, investment);
     }
 
     public void updateInvestment(Investment investment) {
         if (investment == null) return;
+        updateInvestmentInDB(investment);
+        replaceInvestmentInCache(investment);
+    }
+
+    private void replaceInvestmentInCache(Investment investment) {
         for (int i = 0; i < investments.size(); i++) {
             if (investments.get(i).getId().equals(investment.getId())) {
                 investments.set(i, investment);
-                break;
+                return;
             }
         }
-        updateInvestmentInDB(investment);
+        investments.add(0, investment);
     }
 
     public List<Investment> getAllInvestments() {
@@ -603,14 +917,24 @@ public class DataStore {
     }
 
     private void saveInvestmentToDB(Investment inv) {
+        Connection conn = null;
+        try {
+            conn = dbManager.getConnection();
+            if (!saveInvestmentWithConn(conn, inv)) {
+                throw new DatabaseException("Failed to save investment to SQLite.");
+            }
+        } catch (SQLException e) {
+            throw new DatabaseException("Failed to save investment to SQLite: " + e.getMessage(), e);
+        } finally {
+            DBConnectionManager.closeConnection(conn);
+        }
+    }
+
+    private boolean saveInvestmentWithConn(Connection conn, Investment inv) throws SQLException {
         String sql = "INSERT INTO investments (id, customer_id, type, name, principal_amount, interest_rate, "
                 + "duration_months, expected_return, current_maturity_value, start_date, maturity_date, status) "
                 + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-        Connection conn = null;
-        PreparedStatement pstmt = null;
-        try {
-            conn = dbManager.getConnection();
-            pstmt = conn.prepareStatement(sql);
+        try (PreparedStatement pstmt = conn.prepareStatement(sql)) {
             pstmt.setString(1, inv.getId());
             pstmt.setString(2, inv.getCustomerId());
             pstmt.setString(3, inv.getType());
@@ -623,29 +947,31 @@ public class DataStore {
             pstmt.setString(10, inv.getStartDate());
             pstmt.setString(11, inv.getMaturityDate());
             pstmt.setString(12, inv.getStatus());
-            pstmt.executeUpdate();
-        } catch (Exception e) {
-            System.err.println("[DataStore] Failed to save investment to SQLite: " + e.getMessage());
-        } finally {
-            DBConnectionManager.closeResources(conn, pstmt);
+            return pstmt.executeUpdate() > 0;
         }
     }
 
     private void updateInvestmentInDB(Investment inv) {
-        String sql = "UPDATE investments SET status = ?, current_maturity_value = ? WHERE id = ?";
         Connection conn = null;
-        PreparedStatement pstmt = null;
         try {
             conn = dbManager.getConnection();
-            pstmt = conn.prepareStatement(sql);
+            if (!updateInvestmentWithConn(conn, inv)) {
+                throw new DatabaseException("Failed to update investment in SQLite: " + inv.getId());
+            }
+        } catch (SQLException e) {
+            throw new DatabaseException("Failed to update investment in SQLite: " + e.getMessage(), e);
+        } finally {
+            DBConnectionManager.closeConnection(conn);
+        }
+    }
+
+    private boolean updateInvestmentWithConn(Connection conn, Investment inv) throws SQLException {
+        String sql = "UPDATE investments SET status = ?, current_maturity_value = ? WHERE id = ?";
+        try (PreparedStatement pstmt = conn.prepareStatement(sql)) {
             pstmt.setString(1, inv.getStatus());
             pstmt.setDouble(2, inv.getCurrentMaturityValue());
             pstmt.setString(3, inv.getId());
-            pstmt.executeUpdate();
-        } catch (Exception e) {
-            System.err.println("[DataStore] Failed to update investment in SQLite: " + e.getMessage());
-        } finally {
-            DBConnectionManager.closeResources(conn, pstmt);
+            return pstmt.executeUpdate() > 0;
         }
     }
 
@@ -674,8 +1000,8 @@ public class DataStore {
                 inv.setStatus(rs.getString("status"));
                 investments.add(inv);
             }
-        } catch (Exception e) {
-            System.err.println("[DataStore] Failed to load investments from SQLite: " + e.getMessage());
+        } catch (SQLException e) {
+            throw new DatabaseException("Failed to load investments from SQLite: " + e.getMessage(), e);
         } finally {
             DBConnectionManager.closeResources(pstmt, rs);
             DBConnectionManager.closeConnection(conn);
@@ -687,12 +1013,10 @@ public class DataStore {
     // ============================================================================
     public void addAuditLog(AuditLog log) {
         if (log == null) return;
-        auditLogs.add(0, log);
-        try {
-            auditLogDAO.save(log);
-        } catch (Exception e) {
-            System.err.println("[DataStore] Failed to persist audit log to SQLite: " + e.getMessage());
+        if (!auditLogDAO.save(log)) {
+            throw new DatabaseException("Failed to persist audit log to SQLite.");
         }
+        auditLogs.add(0, log);
     }
 
     public List<AuditLog> getAllAuditLogs() {
@@ -708,8 +1032,8 @@ public class DataStore {
 
     public void setSystemSettings(SystemSettings settings) {
         if (settings == null) return;
-        this.systemSettings = settings;
         saveSettingsToDB(settings);
+        this.systemSettings = settings;
     }
 
     private void saveSettingsToDB(SystemSettings s) {
@@ -735,8 +1059,8 @@ public class DataStore {
             pstmt.setString(11, s.getSupportPhone());
             pstmt.setString(12, s.getCurrencySymbol());
             pstmt.executeUpdate();
-        } catch (Exception e) {
-            System.err.println("[DataStore] Failed to save settings to SQLite: " + e.getMessage());
+        } catch (SQLException e) {
+            throw new DatabaseException("Failed to save settings to SQLite: " + e.getMessage(), e);
         } finally {
             DBConnectionManager.closeResources(conn, pstmt);
         }
@@ -767,8 +1091,8 @@ public class DataStore {
             } else {
                 saveSettingsToDB(systemSettings);
             }
-        } catch (Exception e) {
-            System.err.println("[DataStore] Failed to load settings from SQLite: " + e.getMessage());
+        } catch (SQLException e) {
+            throw new DatabaseException("Failed to load settings from SQLite: " + e.getMessage(), e);
         } finally {
             DBConnectionManager.closeResources(pstmt, rs);
             DBConnectionManager.closeConnection(conn);

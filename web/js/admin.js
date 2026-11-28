@@ -41,13 +41,13 @@ function setupAdminNavigation() {
 
 async function loadAdminMetrics() {
   try {
-    const res = await fetch('/api/admin/metrics', {
+    const res = await fetch('api/admin/metrics', {
       headers: { 'Authorization': `Bearer ${Auth.getToken()}` }
     });
 
     if (res.status === 401 || res.status === 403) {
       Auth.clearSession();
-      window.location.href = '/index.html';
+      window.location.href = 'index.html';
       return;
     }
 
@@ -78,7 +78,7 @@ async function loadAdminMetrics() {
 // 1. User Management
 async function loadAllUsers() {
   try {
-    const res = await fetch('/api/admin/users', {
+    const res = await fetch('api/admin/users', {
       headers: { 'Authorization': `Bearer ${Auth.getToken()}` }
     });
     const users = await res.json();
@@ -132,7 +132,7 @@ async function loadAllUsers() {
 
 async function toggleUserStatus(userId, newActive) {
   try {
-    const res = await fetch('/api/admin/users/status', {
+    const res = await fetch('api/admin/users/status', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -158,7 +158,7 @@ async function deleteUserAccount(userId, username) {
   }
 
   try {
-    const res = await fetch('/api/admin/users/delete', {
+    const res = await fetch('api/admin/users/delete', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -184,7 +184,7 @@ async function loadAllTransactions() {
   const search = document.getElementById('admin-search-tx-input')?.value || '';
 
   try {
-    const res = await fetch(`/api/admin/transactions?type=${encodeURIComponent(filterType)}&search=${encodeURIComponent(search)}`, {
+    const res = await fetch(`api/admin/transactions?type=${encodeURIComponent(filterType)}&search=${encodeURIComponent(search)}`, {
       headers: { 'Authorization': `Bearer ${Auth.getToken()}` }
     });
 
@@ -219,7 +219,7 @@ async function loadAllTransactions() {
 // 3. Loan Approval Management
 async function loadAllLoans() {
   try {
-    const res = await fetch('/api/admin/loans', {
+    const res = await fetch('api/admin/loans', {
       headers: { 'Authorization': `Bearer ${Auth.getToken()}` }
     });
     const loans = await res.json();
@@ -277,7 +277,7 @@ async function submitReviewLoan() {
   const remarks = document.getElementById('review-loan-remarks').value;
 
   try {
-    const res = await fetch('/api/admin/loans/review', {
+    const res = await fetch('api/admin/loans/review', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -301,7 +301,7 @@ async function submitReviewLoan() {
 // 4. System Settings
 async function loadSystemSettings() {
   try {
-    const res = await fetch('/api/admin/settings', {
+    const res = await fetch('api/admin/settings', {
       headers: { 'Authorization': `Bearer ${Auth.getToken()}` }
     });
     const s = await res.json();
@@ -329,7 +329,7 @@ async function loadSystemSettings() {
 // 5. Audit Logs
 async function loadAuditLogs() {
   try {
-    const res = await fetch('/api/admin/audit-logs', {
+    const res = await fetch('api/admin/audit-logs', {
       headers: { 'Authorization': `Bearer ${Auth.getToken()}` }
     });
     const logs = await res.json();
@@ -367,7 +367,7 @@ function setupAdminForms() {
       const initialBalance = parseFloat(document.getElementById('new-user-initbal').value || 1000);
 
       try {
-        const res = await fetch('/api/admin/users/create', {
+        const res = await fetch('api/admin/users/create', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -410,7 +410,7 @@ function setupAdminForms() {
       };
 
       try {
-        const res = await fetch('/api/admin/settings/update', {
+        const res = await fetch('api/admin/settings/update', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -432,7 +432,7 @@ function setupAdminForms() {
 
 // Export All System Transactions CSV
 function exportAllTransactionsCSV() {
-  fetch('/api/admin/transactions', {
+  fetch('api/admin/transactions', {
     headers: { 'Authorization': `Bearer ${Auth.getToken()}` }
   })
   .then(res => res.json())

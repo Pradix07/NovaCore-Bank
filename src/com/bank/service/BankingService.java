@@ -56,8 +56,7 @@ public class BankingService implements IBankingService {
                 purpose != null ? purpose.trim() : "Personal financial needs"
         );
 
-        dataStore.addLoan(loan);
-        dataStore.addAuditLog(new AuditLog(
+        dataStore.addLoanWithAudit(loan, new AuditLog(
                 SecurityUtil.generateId("LOG"),
                 customerId,
                 customer.getFullName(),
@@ -80,15 +79,22 @@ public class BankingService implements IBankingService {
         User admin = dataStore.getUserById(adminId);
         String adminName = admin != null ? admin.getFullName() : "Administrator";
 
+        String prevStatus = loan.getStatus();
+        String prevDecidedAt = loan.getDecidedAt();
+        String prevRemarks = loan.getRemarks();
+
         loan.setDecidedAt(LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
         loan.setRemarks(remarks);
+
+        Account disburseAccount = null;
+        double prevBalance = 0.0;
+        Transaction tx = null;
+        AuditLog log;
 
         if ("APPROVE".equalsIgnoreCase(action)) {
             loan.setStatus("APPROVED");
 
-            // Disburse loan funds into the customer's account if available
             List<Account> accounts = dataStore.getAccountsByCustomerId(loan.getCustomerId());
-            Account disburseAccount = null;
             if (targetAccountNumber != null && !targetAccountNumber.isEmpty()) {
                 disburseAccount = dataStore.getAccountByNumber(targetAccountNumber);
             } else if (!accounts.isEmpty()) {
@@ -96,34 +102,62 @@ public class BankingService implements IBankingService {
             }
 
             if (disburseAccount != null) {
-                disburseAccount.deposit(loan.getAmount());
-                dataStore.updateAccount(disburseAccount);
-                Transaction tx = new Transaction(
-                        SecurityUtil.generateId("TXN"),
-                        TransactionType.LOAN_DISBURSEMENT,
-                        loan.getAmount(),
-                        "NOVA_LOAN_DESK",
-                        disburseAccount.getAccountNumber(),
-                        "Approved Loan Disbursal - " + loan.getLoanType() + " Loan (" + loan.getId() + ")",
-                        disburseAccount.getBalance(),
-                        loan.getCustomerId(),
-                        SecurityUtil.generateReferenceNumber()
+                disburseAccount.getLock().lock();
+                prevBalance = disburseAccount.getBalance();
+                try {
+                    disburseAccount.deposit(loan.getAmount());
+                    tx = new Transaction(
+                            SecurityUtil.generateId("TXN"),
+                            TransactionType.LOAN_DISBURSEMENT,
+                            loan.getAmount(),
+                            "NOVA_LOAN_DESK",
+                            disburseAccount.getAccountNumber(),
+                            "Approved Loan Disbursal - " + loan.getLoanType() + " Loan (" + loan.getId() + ")",
+                            disburseAccount.getBalance(),
+                            loan.getCustomerId(),
+                            SecurityUtil.generateReferenceNumber()
+                    );
+                    log = new AuditLog(
+                            SecurityUtil.generateId("LOG"),
+                            adminId,
+                            adminName,
+                            "ADMIN",
+                            "LOAN_APPROVED",
+                            "Approved loan #" + loanId + " ($" + loan.getAmount() + ") for customer " + loan.getCustomerName(),
+                            "127.0.0.1"
+                    );
+                    dataStore.commitLoanReview(loan, disburseAccount, tx, log);
+                } catch (RuntimeException e) {
+                    disburseAccount.setBalance(prevBalance);
+                    loan.setStatus(prevStatus);
+                    loan.setDecidedAt(prevDecidedAt);
+                    loan.setRemarks(prevRemarks);
+                    throw e;
+                } finally {
+                    disburseAccount.getLock().unlock();
+                }
+            } else {
+                log = new AuditLog(
+                        SecurityUtil.generateId("LOG"),
+                        adminId,
+                        adminName,
+                        "ADMIN",
+                        "LOAN_APPROVED",
+                        "Approved loan #" + loanId + " ($" + loan.getAmount() + ") for customer " + loan.getCustomerName(),
+                        "127.0.0.1"
                 );
-                dataStore.addTransaction(tx);
+                try {
+                    dataStore.commitLoanReview(loan, null, null, log);
+                } catch (RuntimeException e) {
+                    loan.setStatus(prevStatus);
+                    loan.setDecidedAt(prevDecidedAt);
+                    loan.setRemarks(prevRemarks);
+                    throw e;
+                }
             }
-
-            dataStore.addAuditLog(new AuditLog(
-                    SecurityUtil.generateId("LOG"),
-                    adminId,
-                    adminName,
-                    "ADMIN",
-                    "LOAN_APPROVED",
-                    "Approved loan #" + loanId + " ($" + loan.getAmount() + ") for customer " + loan.getCustomerName(),
-                    "127.0.0.1"
-            ));
         } else {
             loan.setStatus("REJECTED");
-            dataStore.addAuditLog(new AuditLog(
+            log = new AuditLog(
                     SecurityUtil.generateId("LOG"),
                     adminId,
                     adminName,
@@ -131,10 +165,17 @@ public class BankingService implements IBankingService {
                     "LOAN_REJECTED",
                     "Rejected loan #" + loanId + " for customer " + loan.getCustomerName() + ". Reason: " + remarks,
                     "127.0.0.1"
-            ));
+            );
+            try {
+                dataStore.commitLoanReview(loan, null, null, log);
+            } catch (RuntimeException e) {
+                loan.setStatus(prevStatus);
+                loan.setDecidedAt(prevDecidedAt);
+                loan.setRemarks(prevRemarks);
+                throw e;
+            }
         }
 
-        dataStore.updateLoan(loan);
         dataStore.saveToFile();
         return loan;
     }
@@ -155,31 +196,44 @@ public class BankingService implements IBankingService {
         }
 
         double emiAmount = loan.getMonthlyEmi();
-        account.withdraw(emiAmount);
-        dataStore.updateAccount(account);
-
-        loan.setEmisPaid(loan.getEmisPaid() + 1);
-        loan.setRemainingPrincipal(Math.max(0.0, loan.getRemainingPrincipal() - (emiAmount * 0.8)));
-
-        if (loan.getEmisPaid() >= loan.getTenureMonths() || loan.getRemainingPrincipal() <= 0) {
-            loan.setStatus("PAID_OFF");
-        }
-        dataStore.updateLoan(loan);
-
         String refNum = SecurityUtil.generateReferenceNumber();
-        Transaction tx = new Transaction(
-                SecurityUtil.generateId("TXN"),
-                TransactionType.LOAN_EMI,
-                emiAmount,
-                fromAccountNumber,
-                "LOAN_PAYMENT_DESK",
-                "Monthly EMI payment for " + loan.getLoanType() + " Loan #" + loan.getId(),
-                account.getBalance(),
-                customerId,
-                refNum
-        );
-        dataStore.addTransaction(tx);
-        dataStore.saveToFile();
+
+        account.getLock().lock();
+        double prevBalance = account.getBalance();
+        int prevEmisPaid = loan.getEmisPaid();
+        double prevRemaining = loan.getRemainingPrincipal();
+        String prevStatus = loan.getStatus();
+        try {
+            account.withdraw(emiAmount);
+            loan.setEmisPaid(prevEmisPaid + 1);
+            loan.setRemainingPrincipal(Math.max(0.0, prevRemaining - (emiAmount * 0.8)));
+
+            if (loan.getEmisPaid() >= loan.getTenureMonths() || loan.getRemainingPrincipal() <= 0) {
+                loan.setStatus("PAID_OFF");
+            }
+
+            Transaction tx = new Transaction(
+                    SecurityUtil.generateId("TXN"),
+                    TransactionType.LOAN_EMI,
+                    emiAmount,
+                    fromAccountNumber,
+                    "LOAN_PAYMENT_DESK",
+                    "Monthly EMI payment for " + loan.getLoanType() + " Loan #" + loan.getId(),
+                    account.getBalance(),
+                    customerId,
+                    refNum
+            );
+            dataStore.commitLoanEmiPayment(loan, account, tx);
+            dataStore.saveToFile();
+        } catch (RuntimeException e) {
+            account.setBalance(prevBalance);
+            loan.setEmisPaid(prevEmisPaid);
+            loan.setRemainingPrincipal(prevRemaining);
+            loan.setStatus(prevStatus);
+            throw e;
+        } finally {
+            account.getLock().unlock();
+        }
 
         Map<String, Object> res = new HashMap<>();
         res.put("status", "SUCCESS");
@@ -204,9 +258,6 @@ public class BankingService implements IBankingService {
             throw new AccountNotFoundException("Debit account not found or unauthorized.");
         }
 
-        account.withdraw(amount);
-        dataStore.updateAccount(account);
-
         double rate = dataStore.getSystemSettings().getDefaultFdInterestRate();
         if ("MUTUAL_FUND".equalsIgnoreCase(type)) rate = 11.5;
         if ("GOLD_BOND".equalsIgnoreCase(type)) rate = 7.0;
@@ -222,33 +273,39 @@ public class BankingService implements IBankingService {
                 durationMonths
         );
 
-        dataStore.addInvestment(investment);
-
-        Transaction tx = new Transaction(
-                SecurityUtil.generateId("TXN"),
-                TransactionType.INVESTMENT_DEPOSIT,
-                amount,
-                fromAccountNumber,
-                "INVESTMENT_PORTFOLIO",
-                "Investment booking: " + investment.getName() + " (" + invId + ")",
-                account.getBalance(),
-                customerId,
-                SecurityUtil.generateReferenceNumber()
-        );
-        dataStore.addTransaction(tx);
-
-        dataStore.addAuditLog(new AuditLog(
-                SecurityUtil.generateId("LOG"),
-                customerId,
-                customerId,
-                "CUSTOMER",
-                "INVESTMENT_CREATED",
-                "Created investment #" + invId + " of $" + amount + " at " + rate + "% for " + durationMonths + " months.",
-                "127.0.0.1"
-        ));
-
-        dataStore.saveToFile();
-        return investment;
+        account.getLock().lock();
+        double prevBalance = account.getBalance();
+        try {
+            account.withdraw(amount);
+            Transaction tx = new Transaction(
+                    SecurityUtil.generateId("TXN"),
+                    TransactionType.INVESTMENT_DEPOSIT,
+                    amount,
+                    fromAccountNumber,
+                    "INVESTMENT_PORTFOLIO",
+                    "Investment booking: " + investment.getName() + " (" + invId + ")",
+                    account.getBalance(),
+                    customerId,
+                    SecurityUtil.generateReferenceNumber()
+            );
+            AuditLog log = new AuditLog(
+                    SecurityUtil.generateId("LOG"),
+                    customerId,
+                    customerId,
+                    "CUSTOMER",
+                    "INVESTMENT_CREATED",
+                    "Created investment #" + invId + " of $" + amount + " at " + rate + "% for " + durationMonths + " months.",
+                    "127.0.0.1"
+            );
+            dataStore.commitInvestmentCreation(investment, account, tx, log);
+            dataStore.saveToFile();
+            return investment;
+        } catch (RuntimeException e) {
+            account.setBalance(prevBalance);
+            throw e;
+        } finally {
+            account.getLock().unlock();
+        }
     }
 
     public Map<String, Object> withdrawInvestment(String customerId, String investmentId, String toAccountNumber) {
@@ -267,32 +324,41 @@ public class BankingService implements IBankingService {
         }
 
         double payout = inv.getCurrentMaturityValue();
-        account.deposit(payout);
-        dataStore.updateAccount(account);
-        inv.setStatus("WITHDRAWN");
-        dataStore.updateInvestment(inv);
-
         String refNum = SecurityUtil.generateReferenceNumber();
-        Transaction tx = new Transaction(
-                SecurityUtil.generateId("TXN"),
-                TransactionType.INVESTMENT_RETURN,
-                payout,
-                "INVESTMENT_LIQUIDATION",
-                toAccountNumber,
-                "Investment Liquidation & Payout: " + inv.getName(),
-                account.getBalance(),
-                customerId,
-                refNum
-        );
-        dataStore.addTransaction(tx);
-        dataStore.saveToFile();
 
-        Map<String, Object> res = new HashMap<>();
-        res.put("status", "SUCCESS");
-        res.put("referenceNumber", refNum);
-        res.put("payoutAmount", payout);
-        res.put("accountNumber", toAccountNumber);
-        res.put("newBalance", account.getBalance());
-        return res;
+        account.getLock().lock();
+        double prevBalance = account.getBalance();
+        String prevInvStatus = inv.getStatus();
+        try {
+            account.deposit(payout);
+            inv.setStatus("WITHDRAWN");
+            Transaction tx = new Transaction(
+                    SecurityUtil.generateId("TXN"),
+                    TransactionType.INVESTMENT_RETURN,
+                    payout,
+                    "INVESTMENT_LIQUIDATION",
+                    toAccountNumber,
+                    "Investment Liquidation & Payout: " + inv.getName(),
+                    account.getBalance(),
+                    customerId,
+                    refNum
+            );
+            dataStore.commitInvestmentWithdrawal(inv, account, tx);
+            dataStore.saveToFile();
+
+            Map<String, Object> res = new HashMap<>();
+            res.put("status", "SUCCESS");
+            res.put("referenceNumber", refNum);
+            res.put("payoutAmount", payout);
+            res.put("accountNumber", toAccountNumber);
+            res.put("newBalance", account.getBalance());
+            return res;
+        } catch (RuntimeException e) {
+            account.setBalance(prevBalance);
+            inv.setStatus(prevInvStatus);
+            throw e;
+        } finally {
+            account.getLock().unlock();
+        }
     }
 }

@@ -153,11 +153,7 @@ public class AccountService implements IAccountService {
 
         account.setCardNumber(SecurityUtil.generateCardNumber());
         account.setCardExpiry(SecurityUtil.generateCardExpiry());
-        account.setCardCvv(SecurityUtil.generateCvv());
         account.setUpiId(customer.getUsername() + "@novabank");
-
-        customer.addAccountNumber(accNum);
-        dataStore.addAccount(account);
 
         // Record Opening Transaction
         Transaction tx = new Transaction(
@@ -171,9 +167,8 @@ public class AccountService implements IAccountService {
                 customerId,
                 SecurityUtil.generateReferenceNumber()
         );
-        dataStore.addTransaction(tx);
 
-        dataStore.addAuditLog(new AuditLog(
+        AuditLog log = new AuditLog(
                 SecurityUtil.generateId("LOG"),
                 customerId,
                 customer.getFullName(),
@@ -181,8 +176,9 @@ public class AccountService implements IAccountService {
                 "NEW_ACCOUNT_CREATED",
                 "Opened " + typeUpper + " account #" + accNum + " with deposit ₹" + String.format("%,.2f", initialDeposit) + " (IFSC: " + account.getIfscCode() + ")",
                 "127.0.0.1"
-        ));
+        );
 
+        dataStore.commitOpenNewAccount(customer, account, tx, log);
         dataStore.saveToFile();
         return account;
     }
@@ -211,7 +207,13 @@ public class AccountService implements IAccountService {
         if (email != null && email.contains("@")) customer.setEmail(email.trim());
         if (phone != null) customer.setPhone(phone.trim());
         if (address != null) customer.setAddress(address.trim());
-        if (securityPin != null && securityPin.trim().length() == 4) customer.setSecurityPin(securityPin.trim());
+        if (securityPin != null && !securityPin.trim().isEmpty()) {
+            String trimmedPin = securityPin.trim();
+            if (!trimmedPin.matches("\\d{4}")) {
+                throw new ValidationException("Transaction PIN must be exactly 4 digits.");
+            }
+            customer.setSecurityPin(SecurityUtil.hashPin(trimmedPin));
+        }
 
         if (newPassword != null && !newPassword.trim().isEmpty()) {
             if (currentPassword == null || !SecurityUtil.verifyPassword(currentPassword, customer.getPasswordHash())) {

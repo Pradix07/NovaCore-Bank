@@ -41,13 +41,13 @@ function setupNavigation() {
 
 async function loadCustomerOverview() {
   try {
-    const res = await fetch('/api/customer/overview', {
+    const res = await fetch('api/customer/overview', {
       headers: { 'Authorization': `Bearer ${Auth.getToken()}` }
     });
 
     if (res.status === 401) {
       Auth.clearSession();
-      window.location.href = '/index.html';
+      window.location.href = 'index.html';
       return;
     }
 
@@ -131,13 +131,13 @@ function renderVirtualCard(account, profile) {
   const cardElem = document.getElementById('primary-virtual-card');
   if (!cardElem) return;
 
-  const cardNum = account.cardNumber || '6080 1234 5678 9012';
-  const formattedNum = cardNum.replace(/(\d{4})/g, '$1 ').trim();
+  const cardNum = account.cardNumber || '•••• •••• •••• 9012';
+  const formattedNum = cardNum.includes('•') ? cardNum : cardNum.replace(/(\d{4})/g, '$1 ').trim();
 
   document.getElementById('card-number-display').innerText = formattedNum;
   document.getElementById('card-holder-display').innerText = profile.fullName;
   document.getElementById('card-expiry-display').innerText = account.cardExpiry || '10/29';
-  document.getElementById('card-cvv-display').innerText = account.cardCvv || '742';
+  document.getElementById('card-cvv-display').innerText = '•••';
 
   const freezeBtn = document.getElementById('btn-freeze-card');
   if (freezeBtn) {
@@ -276,7 +276,7 @@ async function loadCustomerTransactions() {
   const search = document.getElementById('tx-search-input')?.value || '';
 
   try {
-    const res = await fetch(`/api/customer/transactions?type=${encodeURIComponent(type)}&search=${encodeURIComponent(search)}`, {
+    const res = await fetch(`api/customer/transactions?type=${encodeURIComponent(type)}&search=${encodeURIComponent(search)}`, {
       headers: { 'Authorization': `Bearer ${Auth.getToken()}` }
     });
     const txs = await res.json();
@@ -365,7 +365,7 @@ function setupForms() {
       const securityPin = document.getElementById('transfer-pin').value;
 
       try {
-        const res = await fetch('/api/customer/transfer', {
+        const res = await fetch('api/customer/transfer', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -397,7 +397,7 @@ function setupForms() {
       const description = document.getElementById('deposit-description').value;
 
       try {
-        const res = await fetch('/api/customer/deposit', {
+        const res = await fetch('api/customer/deposit', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -429,7 +429,7 @@ function setupForms() {
       const description = document.getElementById('withdraw-description').value;
 
       try {
-        const res = await fetch('/api/customer/withdraw', {
+        const res = await fetch('api/customer/withdraw', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -462,7 +462,7 @@ function setupForms() {
       const extra2 = document.getElementById('newacc-extra2')?.value || '';
 
       try {
-        const res = await fetch('/api/customer/accounts/open', {
+        const res = await fetch('api/customer/accounts/open', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -495,7 +495,7 @@ function setupForms() {
       const purpose = document.getElementById('loan-purpose-input').value;
 
       try {
-        const res = await fetch('/api/customer/loans/apply', {
+        const res = await fetch('api/customer/loans/apply', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -528,7 +528,7 @@ function setupForms() {
       const durationMonths = parseInt(document.getElementById('invest-tenure-select').value);
 
       try {
-        const res = await fetch('/api/customer/investments/create', {
+        const res = await fetch('api/customer/investments/create', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -564,7 +564,7 @@ function setupForms() {
       const securityPin = document.getElementById('profile-pin').value;
 
       try {
-        const res = await fetch('/api/customer/profile/update', {
+        const res = await fetch('api/customer/profile/update', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -591,7 +591,7 @@ async function togglePrimaryCardFreeze() {
   const primaryAcc = currentOverviewData.accounts[0];
 
   try {
-    const res = await fetch('/api/customer/cards/toggle-freeze', {
+    const res = await fetch('api/customer/cards/toggle-freeze', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -623,7 +623,7 @@ async function submitPayEmi() {
   const fromAccount = document.getElementById('loan-emi-account').value;
 
   try {
-    const res = await fetch('/api/customer/loans/pay-emi', {
+    const res = await fetch('api/customer/loans/pay-emi', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -656,7 +656,7 @@ async function submitWithdrawInv() {
   const toAccount = document.getElementById('inv-payout-account').value;
 
   try {
-    const res = await fetch('/api/customer/investments/withdraw', {
+    const res = await fetch('api/customer/investments/withdraw', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -678,7 +678,7 @@ async function submitWithdrawInv() {
 
 // Export Transactions to CSV
 function exportTransactionsCSV() {
-  fetch('/api/customer/transactions', {
+  fetch('api/customer/transactions', {
     headers: { 'Authorization': `Bearer ${Auth.getToken()}` }
   })
   .then(res => res.json())

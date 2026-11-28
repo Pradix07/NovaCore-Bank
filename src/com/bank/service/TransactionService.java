@@ -56,10 +56,15 @@ public class TransactionService implements ITransactionService {
         }
         Customer customer = (Customer) user;
 
-        if (securityPin != null && !securityPin.isEmpty()) {
-            if (!securityPin.equals(customer.getSecurityPin())) {
-                throw new ValidationException("Invalid 4-digit Transaction / UPI PIN.");
-            }
+        if (securityPin == null || securityPin.trim().isEmpty()) {
+            throw new ValidationException("4-digit Transaction / UPI PIN is required for money transfers.");
+        }
+        if (!SecurityUtil.verifyPin(securityPin.trim(), customer.getSecurityPin())) {
+            throw new ValidationException("Invalid 4-digit Transaction / UPI PIN.");
+        }
+        if (SecurityUtil.needsRehash(customer.getSecurityPin())) {
+            customer.setSecurityPin(SecurityUtil.hashPin(securityPin.trim()));
+            dataStore.updateUser(customer);
         }
 
         Account fromAccount = dataStore.getAccountByNumber(fromAccNumber);
@@ -106,13 +111,12 @@ public class TransactionService implements ITransactionService {
 
         firstLock.getLock().lock();
         secondLock.getLock().lock();
+        double prevFromBalance = fromAccount.getBalance();
+        double prevToBalance = toAccount.getBalance();
         try {
-            // Execute withdrawal
+            // Execute withdrawal & deposit in memory, then commit atomically to SQLite
             fromAccount.withdraw(amount);
-            // Execute deposit
             toAccount.deposit(amount);
-            dataStore.updateAccount(fromAccount);
-            dataStore.updateAccount(toAccount);
 
             String memo = (description != null && !description.trim().isEmpty()) ? description.trim() : (mode + " Transfer");
 
@@ -140,10 +144,7 @@ public class TransactionService implements ITransactionService {
                     refNum
             );
 
-            dataStore.addTransaction(debitTx);
-            dataStore.addTransaction(creditTx);
-
-            dataStore.addAuditLog(new AuditLog(
+            AuditLog auditLog = new AuditLog(
                     SecurityUtil.generateId("LOG"),
                     customerId,
                     customer.getFullName(),
@@ -151,8 +152,9 @@ public class TransactionService implements ITransactionService {
                     "TRANSFER_SUCCESS",
                     "Transferred ₹" + String.format("%,.2f", amount) + " via " + mode + " from #" + fromAccount.getAccountNumber() + " to #" + toAccount.getAccountNumber() + " [Ref: " + refNum + "]",
                     "127.0.0.1"
-            ));
+            );
 
+            dataStore.commitAtomicTransfer(fromAccount, toAccount, debitTx, creditTx, auditLog);
             dataStore.saveToFile();
 
             Map<String, Object> result = new HashMap<>();
@@ -167,6 +169,10 @@ public class TransactionService implements ITransactionService {
             result.put("timestamp", debitTx.getTimestamp());
             result.put("transactionId", txIdDebit);
             return result;
+        } catch (RuntimeException e) {
+            fromAccount.setBalance(prevFromBalance);
+            toAccount.setBalance(prevToBalance);
+            throw e;
         } finally {
             secondLock.getLock().unlock();
             firstLock.getLock().unlock();
@@ -183,36 +189,43 @@ public class TransactionService implements ITransactionService {
             throw new AccountNotFoundException("Account #" + accountNumber + " not found or unauthorized.");
         }
 
-        account.deposit(amount);
-        dataStore.updateAccount(account);
-
         String refNum = "DEP" + SecurityUtil.generateReferenceNumber().replace("-", "").substring(0, 10);
         String txId = SecurityUtil.generateId("TXN");
         String memo = (description != null && !description.trim().isEmpty()) ? description.trim() : "Instant UPI / Cash Deposit";
 
-        Transaction tx = new Transaction(
-                txId,
-                TransactionType.DEPOSIT,
-                amount,
-                "ONLINE_PAYMENT_GATEWAY",
-                accountNumber,
-                memo + " [IFSC: " + account.getIfscCode() + "]",
-                account.getBalance(),
-                customerId,
-                refNum
-        );
-        dataStore.addTransaction(tx);
-        dataStore.saveToFile();
+        account.getLock().lock();
+        double prevBalance = account.getBalance();
+        try {
+            account.deposit(amount);
+            Transaction tx = new Transaction(
+                    txId,
+                    TransactionType.DEPOSIT,
+                    amount,
+                    "ONLINE_PAYMENT_GATEWAY",
+                    accountNumber,
+                    memo + " [IFSC: " + account.getIfscCode() + "]",
+                    account.getBalance(),
+                    customerId,
+                    refNum
+            );
+            dataStore.commitAccountBalanceChange(account, tx, null);
+            dataStore.saveToFile();
 
-        Map<String, Object> result = new HashMap<>();
-        result.put("status", "SUCCESS");
-        result.put("referenceNumber", refNum);
-        result.put("amount", amount);
-        result.put("accountNumber", accountNumber);
-        result.put("ifscCode", account.getIfscCode());
-        result.put("newBalance", account.getBalance());
-        result.put("timestamp", tx.getTimestamp());
-        return result;
+            Map<String, Object> result = new HashMap<>();
+            result.put("status", "SUCCESS");
+            result.put("referenceNumber", refNum);
+            result.put("amount", amount);
+            result.put("accountNumber", accountNumber);
+            result.put("ifscCode", account.getIfscCode());
+            result.put("newBalance", account.getBalance());
+            result.put("timestamp", tx.getTimestamp());
+            return result;
+        } catch (RuntimeException e) {
+            account.setBalance(prevBalance);
+            throw e;
+        } finally {
+            account.getLock().unlock();
+        }
     }
 
     public Map<String, Object> withdraw(String customerId, String accountNumber, double amount, String description) {
@@ -225,35 +238,42 @@ public class TransactionService implements ITransactionService {
             throw new AccountNotFoundException("Account #" + accountNumber + " not found or unauthorized.");
         }
 
-        account.withdraw(amount);
-        dataStore.updateAccount(account);
-
         String refNum = "ATM" + SecurityUtil.generateReferenceNumber().replace("-", "").substring(0, 10);
         String txId = SecurityUtil.generateId("TXN");
         String memo = (description != null && !description.trim().isEmpty()) ? description.trim() : "RuPay Debit Card / ATM Cash Withdrawal";
 
-        Transaction tx = new Transaction(
-                txId,
-                TransactionType.WITHDRAWAL,
-                amount,
-                accountNumber,
-                "ATM_MUMBAI_FORT",
-                memo,
-                account.getBalance(),
-                customerId,
-                refNum
-        );
-        dataStore.addTransaction(tx);
-        dataStore.saveToFile();
+        account.getLock().lock();
+        double prevBalance = account.getBalance();
+        try {
+            account.withdraw(amount);
+            Transaction tx = new Transaction(
+                    txId,
+                    TransactionType.WITHDRAWAL,
+                    amount,
+                    accountNumber,
+                    "ATM_MUMBAI_FORT",
+                    memo,
+                    account.getBalance(),
+                    customerId,
+                    refNum
+            );
+            dataStore.commitAccountBalanceChange(account, tx, null);
+            dataStore.saveToFile();
 
-        Map<String, Object> result = new HashMap<>();
-        result.put("status", "SUCCESS");
-        result.put("referenceNumber", refNum);
-        result.put("amount", amount);
-        result.put("accountNumber", accountNumber);
-        result.put("newBalance", account.getBalance());
-        result.put("timestamp", tx.getTimestamp());
-        return result;
+            Map<String, Object> result = new HashMap<>();
+            result.put("status", "SUCCESS");
+            result.put("referenceNumber", refNum);
+            result.put("amount", amount);
+            result.put("accountNumber", accountNumber);
+            result.put("newBalance", account.getBalance());
+            result.put("timestamp", tx.getTimestamp());
+            return result;
+        } catch (RuntimeException e) {
+            account.setBalance(prevBalance);
+            throw e;
+        } finally {
+            account.getLock().unlock();
+        }
     }
 
     public List<Map<String, Object>> filterTransactions(String customerId, String filterType, String searchQuery, Double minAmount, Double maxAmount) {

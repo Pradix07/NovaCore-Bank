@@ -27,15 +27,25 @@ public class LoanDAOImpl implements LoanDAO {
 
     @Override
     public boolean save(LoanApplication loan) throws DatabaseException {
+        Connection conn = null;
+        try {
+            conn = dbManager.getConnection();
+            return save(conn, loan);
+        } catch (SQLException e) {
+            throw new DatabaseException("Error saving loan application: " + e.getMessage(), e);
+        } finally {
+            DBConnectionManager.closeConnection(conn);
+        }
+    }
+
+    /**
+     * Saves a loan application using a caller-managed JDBC Connection.
+     */
+    public boolean save(Connection conn, LoanApplication loan) throws SQLException {
         String sql = "INSERT INTO loans (id, customer_id, applicant_name, loan_type, amount, tenure_months, "
                 + "interest_rate, monthly_emi, total_payable, status, purpose, admin_remarks, applied_at, reviewed_at, remaining_principal, emis_paid) "
                 + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-
-        Connection conn = null;
-        PreparedStatement pstmt = null;
-        try {
-            conn = dbManager.getConnection();
-            pstmt = conn.prepareStatement(sql);
+        try (PreparedStatement pstmt = conn.prepareStatement(sql)) {
             pstmt.setString(1, loan.getId());
             pstmt.setString(2, loan.getCustomerId());
             pstmt.setString(3, loan.getCustomerName());
@@ -52,13 +62,7 @@ public class LoanDAOImpl implements LoanDAO {
             pstmt.setString(14, loan.getDecidedAt());
             pstmt.setDouble(15, loan.getRemainingPrincipal() > 0 ? loan.getRemainingPrincipal() : loan.getAmount());
             pstmt.setInt(16, loan.getEmisPaid());
-
             return pstmt.executeUpdate() > 0;
-
-        } catch (SQLException e) {
-            throw new DatabaseException("Error saving loan application: " + e.getMessage(), e);
-        } finally {
-            DBConnectionManager.closeResources(conn, pstmt);
         }
     }
 
@@ -158,12 +162,23 @@ public class LoanDAOImpl implements LoanDAO {
 
     @Override
     public boolean update(LoanApplication loan) throws DatabaseException {
-        String sql = "UPDATE loans SET status = ?, admin_remarks = ?, reviewed_at = ?, remaining_principal = ?, emis_paid = ? WHERE id = ?";
         Connection conn = null;
-        PreparedStatement pstmt = null;
         try {
             conn = dbManager.getConnection();
-            pstmt = conn.prepareStatement(sql);
+            return update(conn, loan);
+        } catch (SQLException e) {
+            throw new DatabaseException("Error updating loan: " + e.getMessage(), e);
+        } finally {
+            DBConnectionManager.closeConnection(conn);
+        }
+    }
+
+    /**
+     * Updates a loan application using a caller-managed JDBC Connection.
+     */
+    public boolean update(Connection conn, LoanApplication loan) throws SQLException {
+        String sql = "UPDATE loans SET status = ?, admin_remarks = ?, reviewed_at = ?, remaining_principal = ?, emis_paid = ? WHERE id = ?";
+        try (PreparedStatement pstmt = conn.prepareStatement(sql)) {
             pstmt.setString(1, loan.getStatus());
             pstmt.setString(2, loan.getRemarks());
             pstmt.setString(3, loan.getDecidedAt());
@@ -171,10 +186,6 @@ public class LoanDAOImpl implements LoanDAO {
             pstmt.setInt(5, loan.getEmisPaid());
             pstmt.setString(6, loan.getId());
             return pstmt.executeUpdate() > 0;
-        } catch (SQLException e) {
-            throw new DatabaseException("Error updating loan: " + e.getMessage(), e);
-        } finally {
-            DBConnectionManager.closeResources(conn, pstmt);
         }
     }
 

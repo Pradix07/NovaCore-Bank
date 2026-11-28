@@ -31,15 +31,25 @@ public class UserDAOImpl implements UserDAO {
 
     @Override
     public boolean save(User user) throws DatabaseException {
+        Connection conn = null;
+        try {
+            conn = dbManager.getConnection();
+            return save(conn, user);
+        } catch (SQLException e) {
+            throw new DatabaseException("Error inserting user into database: " + e.getMessage(), e);
+        } finally {
+            DBConnectionManager.closeConnection(conn);
+        }
+    }
+
+    /**
+     * Inserts a user using a caller-managed JDBC Connection (participates in external transaction).
+     */
+    public boolean save(Connection conn, User user) throws SQLException {
         String sql = "INSERT INTO users (id, username, password_hash, role, full_name, email, phone_number, "
                 + "address, pan_or_ssn, aadhaar_number, upi_id, transaction_pin, occupation, monthly_income, department, clearance_level, is_frozen, created_at, last_login) "
                 + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-
-        Connection conn = null;
-        PreparedStatement pstmt = null;
-        try {
-            conn = dbManager.getConnection();
-            pstmt = conn.prepareStatement(sql);
+        try (PreparedStatement pstmt = conn.prepareStatement(sql)) {
             pstmt.setString(1, user.getId());
             pstmt.setString(2, user.getUsername());
             pstmt.setString(3, user.getPasswordHash());
@@ -47,51 +57,11 @@ public class UserDAOImpl implements UserDAO {
             pstmt.setString(5, user.getFullName());
             pstmt.setString(6, user.getEmail());
             pstmt.setString(7, user.getPhone());
-
-            if (user instanceof Customer) {
-                Customer c = (Customer) user;
-                pstmt.setString(8, c.getAddress());
-                pstmt.setString(9, c.getPanOrTaxId());
-                pstmt.setString(10, c.getAadhaarNumber());
-                pstmt.setString(11, c.getUpiId());
-                pstmt.setString(12, c.getSecurityPin());
-                pstmt.setString(13, c.getOccupation());
-                pstmt.setDouble(14, c.getMonthlyIncome());
-                pstmt.setString(15, null);
-                pstmt.setInt(16, 0);
-            } else if (user instanceof Admin) {
-                Admin a = (Admin) user;
-                pstmt.setString(8, null);
-                pstmt.setString(9, null);
-                pstmt.setString(10, null);
-                pstmt.setString(11, null);
-                pstmt.setString(12, null);
-                pstmt.setString(13, null);
-                pstmt.setDouble(14, 0.0);
-                pstmt.setString(15, a.getDepartment());
-                pstmt.setInt(16, a.getAccessLevel());
-            } else {
-                pstmt.setString(8, null);
-                pstmt.setString(9, null);
-                pstmt.setString(10, null);
-                pstmt.setString(11, null);
-                pstmt.setString(12, null);
-                pstmt.setString(13, null);
-                pstmt.setDouble(14, 0.0);
-                pstmt.setString(15, null);
-                pstmt.setInt(16, 0);
-            }
-
+            bindRoleColumns(pstmt, user, 8);
             pstmt.setBoolean(17, !user.isActive());
             pstmt.setString(18, user.getCreatedAt());
             pstmt.setString(19, user.getLastLogin());
-
             return pstmt.executeUpdate() > 0;
-
-        } catch (SQLException e) {
-            throw new DatabaseException("Error inserting user into database: " + e.getMessage(), e);
-        } finally {
-            DBConnectionManager.closeResources(conn, pstmt);
         }
     }
 
@@ -171,61 +141,70 @@ public class UserDAOImpl implements UserDAO {
 
     @Override
     public boolean update(User user) throws DatabaseException {
+        Connection conn = null;
+        try {
+            conn = dbManager.getConnection();
+            return update(conn, user);
+        } catch (SQLException e) {
+            throw new DatabaseException("Error updating user: " + e.getMessage(), e);
+        } finally {
+            DBConnectionManager.closeConnection(conn);
+        }
+    }
+
+    /**
+     * Updates a user using a caller-managed JDBC Connection.
+     */
+    public boolean update(Connection conn, User user) throws SQLException {
         String sql = "UPDATE users SET full_name = ?, email = ?, phone_number = ?, is_frozen = ?, password_hash = ?, "
                 + "address = ?, pan_or_ssn = ?, aadhaar_number = ?, upi_id = ?, transaction_pin = ?, occupation = ?, monthly_income = ?, "
                 + "department = ?, clearance_level = ?, last_login = ? WHERE id = ?";
-        Connection conn = null;
-        PreparedStatement pstmt = null;
-        try {
-            conn = dbManager.getConnection();
-            pstmt = conn.prepareStatement(sql);
+        try (PreparedStatement pstmt = conn.prepareStatement(sql)) {
             pstmt.setString(1, user.getFullName());
             pstmt.setString(2, user.getEmail());
             pstmt.setString(3, user.getPhone());
             pstmt.setBoolean(4, !user.isActive());
             pstmt.setString(5, user.getPasswordHash());
-
-            if (user instanceof Customer) {
-                Customer c = (Customer) user;
-                pstmt.setString(6, c.getAddress());
-                pstmt.setString(7, c.getPanOrTaxId());
-                pstmt.setString(8, c.getAadhaarNumber());
-                pstmt.setString(9, c.getUpiId());
-                pstmt.setString(10, c.getSecurityPin());
-                pstmt.setString(11, c.getOccupation());
-                pstmt.setDouble(12, c.getMonthlyIncome());
-                pstmt.setString(13, null);
-                pstmt.setInt(14, 0);
-            } else if (user instanceof Admin) {
-                Admin a = (Admin) user;
-                pstmt.setString(6, null);
-                pstmt.setString(7, null);
-                pstmt.setString(8, null);
-                pstmt.setString(9, null);
-                pstmt.setString(10, null);
-                pstmt.setString(11, null);
-                pstmt.setDouble(12, 0.0);
-                pstmt.setString(13, a.getDepartment());
-                pstmt.setInt(14, a.getAccessLevel());
-            } else {
-                pstmt.setString(6, null);
-                pstmt.setString(7, null);
-                pstmt.setString(8, null);
-                pstmt.setString(9, null);
-                pstmt.setString(10, null);
-                pstmt.setString(11, null);
-                pstmt.setDouble(12, 0.0);
-                pstmt.setString(13, null);
-                pstmt.setInt(14, 0);
-            }
-
+            bindRoleColumns(pstmt, user, 6);
             pstmt.setString(15, user.getLastLogin());
             pstmt.setString(16, user.getId());
             return pstmt.executeUpdate() > 0;
-        } catch (SQLException e) {
-            throw new DatabaseException("Error updating user: " + e.getMessage(), e);
-        } finally {
-            DBConnectionManager.closeResources(conn, pstmt);
+        }
+    }
+
+    private void bindRoleColumns(PreparedStatement pstmt, User user, int startIdx) throws SQLException {
+        if (user instanceof Customer) {
+            Customer c = (Customer) user;
+            pstmt.setString(startIdx, c.getAddress());
+            pstmt.setString(startIdx + 1, c.getPanOrTaxId());
+            pstmt.setString(startIdx + 2, c.getAadhaarNumber());
+            pstmt.setString(startIdx + 3, c.getUpiId());
+            pstmt.setString(startIdx + 4, c.getSecurityPin());
+            pstmt.setString(startIdx + 5, c.getOccupation());
+            pstmt.setDouble(startIdx + 6, c.getMonthlyIncome());
+            pstmt.setString(startIdx + 7, null);
+            pstmt.setInt(startIdx + 8, 0);
+        } else if (user instanceof Admin) {
+            Admin a = (Admin) user;
+            pstmt.setString(startIdx, null);
+            pstmt.setString(startIdx + 1, null);
+            pstmt.setString(startIdx + 2, null);
+            pstmt.setString(startIdx + 3, null);
+            pstmt.setString(startIdx + 4, null);
+            pstmt.setString(startIdx + 5, null);
+            pstmt.setDouble(startIdx + 6, 0.0);
+            pstmt.setString(startIdx + 7, a.getDepartment());
+            pstmt.setInt(startIdx + 8, a.getAccessLevel());
+        } else {
+            pstmt.setString(startIdx, null);
+            pstmt.setString(startIdx + 1, null);
+            pstmt.setString(startIdx + 2, null);
+            pstmt.setString(startIdx + 3, null);
+            pstmt.setString(startIdx + 4, null);
+            pstmt.setString(startIdx + 5, null);
+            pstmt.setDouble(startIdx + 6, 0.0);
+            pstmt.setString(startIdx + 7, null);
+            pstmt.setInt(startIdx + 8, 0);
         }
     }
 

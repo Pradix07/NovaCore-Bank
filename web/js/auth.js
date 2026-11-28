@@ -28,7 +28,7 @@ const Auth = {
 
   async login(username, password) {
     try {
-      const res = await fetch('/api/auth/login', {
+      const res = await fetch('api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password })
@@ -48,7 +48,7 @@ const Auth = {
 
   async register(details) {
     try {
-      const res = await fetch('/api/auth/register', {
+      const res = await fetch('api/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(details)
@@ -70,7 +70,7 @@ const Auth = {
     const token = this.getToken();
     if (token) {
       try {
-        await fetch('/api/auth/logout', {
+        await fetch('api/auth/logout', {
           method: 'POST',
           headers: { 'Authorization': `Bearer ${token}` }
         });
@@ -79,7 +79,7 @@ const Auth = {
       }
     }
     this.clearSession();
-    window.location.href = '/index.html';
+    window.location.href = 'index.html';
   },
 
   requireAuth(expectedRole = null) {
@@ -87,15 +87,15 @@ const Auth = {
     const user = this.getUser();
 
     if (!token || !user) {
-      window.location.href = '/index.html';
+      window.location.href = 'index.html';
       return null;
     }
 
     if (expectedRole && user.role !== expectedRole) {
       if (user.role === 'ADMIN') {
-        window.location.href = '/admin-dashboard.html';
+        window.location.href = 'admin-dashboard.html';
       } else {
-        window.location.href = '/customer-dashboard.html';
+        window.location.href = 'customer-dashboard.html';
       }
       return null;
     }
@@ -112,9 +112,9 @@ function quickLogin(username, password) {
       Toast.success(`Welcome back, ${user.fullName}!`);
       setTimeout(() => {
         if (user.role === 'ADMIN') {
-          window.location.href = '/admin-dashboard.html';
+          window.location.href = 'admin-dashboard.html';
         } else {
-          window.location.href = '/customer-dashboard.html';
+          window.location.href = 'customer-dashboard.html';
         }
       }, 500);
     })

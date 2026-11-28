@@ -26,14 +26,24 @@ public class AuditLogDAOImpl implements AuditLogDAO {
 
     @Override
     public boolean save(AuditLog log) throws DatabaseException {
-        String sql = "INSERT INTO audit_logs (id, user_id, username, role, action, details, ip_address, timestamp) "
-                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
-
         Connection conn = null;
-        PreparedStatement pstmt = null;
         try {
             conn = dbManager.getConnection();
-            pstmt = conn.prepareStatement(sql);
+            return save(conn, log);
+        } catch (SQLException e) {
+            throw new DatabaseException("Error saving audit log: " + e.getMessage(), e);
+        } finally {
+            DBConnectionManager.closeConnection(conn);
+        }
+    }
+
+    /**
+     * Saves an audit log using a caller-managed JDBC Connection (participates in external transaction).
+     */
+    public boolean save(Connection conn, AuditLog log) throws SQLException {
+        String sql = "INSERT INTO audit_logs (id, user_id, username, role, action, details, ip_address, timestamp) "
+                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+        try (PreparedStatement pstmt = conn.prepareStatement(sql)) {
             pstmt.setString(1, log.getId());
             pstmt.setString(2, log.getActorId());
             pstmt.setString(3, log.getActorName());
@@ -42,13 +52,7 @@ public class AuditLogDAOImpl implements AuditLogDAO {
             pstmt.setString(6, log.getDetails());
             pstmt.setString(7, log.getIpAddress());
             pstmt.setString(8, log.getTimestamp());
-
             return pstmt.executeUpdate() > 0;
-
-        } catch (SQLException e) {
-            throw new DatabaseException("Error saving audit log: " + e.getMessage(), e);
-        } finally {
-            DBConnectionManager.closeResources(conn, pstmt);
         }
     }
 

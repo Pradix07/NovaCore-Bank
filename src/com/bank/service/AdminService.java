@@ -1,6 +1,7 @@
 package com.bank.service;
 
 import com.bank.exceptions.BankingException;
+import com.bank.exceptions.UnauthorizedException;
 import com.bank.exceptions.ValidationException;
 import com.bank.model.*;
 import com.bank.repository.DataStore;
@@ -91,7 +92,18 @@ public class AdminService implements IAdminService {
         return result;
     }
 
+    private void validateAdmin(String adminId) {
+        if (adminId == null || adminId.trim().isEmpty()) {
+            throw new UnauthorizedException("Administrative credentials required.");
+        }
+        User admin = dataStore.getUserById(adminId);
+        if (admin == null || !"ADMIN".equalsIgnoreCase(admin.getRole())) {
+            throw new UnauthorizedException("Administrative privileges required.");
+        }
+    }
+
     public User createUser(String adminId, String username, String password, String fullName, String email, String phone, String role, String initialAccountType, double initialBalance, String address, String panOrTaxId) {
+        validateAdmin(adminId);
         if (username == null || username.trim().length() < 3) {
             throw new ValidationException("Username must be at least 3 characters.");
         }
@@ -108,8 +120,18 @@ public class AdminService implements IAdminService {
 
         if ("ADMIN".equalsIgnoreCase(role)) {
             user = new Admin(newId, username.trim(), passHash, fullName.trim(), email.trim(), phone != null ? phone.trim() : "", "Administration", 4);
+            dataStore.addUser(user);
+            dataStore.addAuditLog(new AuditLog(
+                    SecurityUtil.generateId("LOG"),
+                    adminId,
+                    "Admin Operations",
+                    "ADMIN",
+                    "USER_CREATED",
+                    "Created new user " + user.getUsername() + " (" + user.getRole() + ")",
+                    "127.0.0.1"
+            ));
         } else {
-            Customer cust = new Customer(newId, username.trim(), passHash, fullName.trim(), email.trim(), phone != null ? phone.trim() : "", address != null ? address.trim() : "", panOrTaxId != null ? panOrTaxId.trim() : "", "1234");
+            Customer cust = new Customer(newId, username.trim(), passHash, fullName.trim(), email.trim(), phone != null ? phone.trim() : "", address != null ? address.trim() : "", panOrTaxId != null ? panOrTaxId.trim() : "", SecurityUtil.hashPin("1234"));
             
             // Create initial account for customer
             String accType = "CHECKING".equalsIgnoreCase(initialAccountType) ? "CHECKING" : "SAVINGS";
@@ -124,10 +146,6 @@ public class AdminService implements IAdminService {
             }
             account.setCardNumber(SecurityUtil.generateCardNumber());
             account.setCardExpiry(SecurityUtil.generateCardExpiry());
-            account.setCardCvv(SecurityUtil.generateCvv());
-
-            cust.addAccountNumber(accNum);
-            dataStore.addAccount(account);
 
             Transaction initTx = new Transaction(
                     SecurityUtil.generateId("TXN"),
@@ -140,43 +158,44 @@ public class AdminService implements IAdminService {
                     newId,
                     SecurityUtil.generateReferenceNumber()
             );
-            dataStore.addTransaction(initTx);
+            AuditLog auditLog = new AuditLog(
+                    SecurityUtil.generateId("LOG"),
+                    adminId,
+                    "Admin Operations",
+                    "ADMIN",
+                    "USER_CREATED",
+                    "Created new user " + cust.getUsername() + " (" + cust.getRole() + ")",
+                    "127.0.0.1"
+            );
+            dataStore.commitCustomerRegistration(cust, account, initTx, auditLog);
             user = cust;
         }
-
-        dataStore.addUser(user);
-        dataStore.addAuditLog(new AuditLog(
-                SecurityUtil.generateId("LOG"),
-                adminId,
-                "Admin Operations",
-                "ADMIN",
-                "USER_CREATED",
-                "Created new user " + user.getUsername() + " (" + user.getRole() + ")",
-                "127.0.0.1"
-        ));
 
         dataStore.saveToFile();
         return user;
     }
 
     public void updateUserStatus(String adminId, String targetUserId, boolean active) {
+        validateAdmin(adminId);
         User user = dataStore.getUserById(targetUserId);
         if (user == null) {
             throw new ValidationException("User not found.");
         }
+        boolean prevActive = user.isActive();
         user.setActive(active);
-        dataStore.updateUser(user);
 
-        // Also freeze/unfreeze customer accounts
+        List<Account> updatedAccounts = new ArrayList<>();
+        List<String> prevStatuses = new ArrayList<>();
         if (user instanceof Customer) {
             List<Account> accounts = dataStore.getAccountsByCustomerId(targetUserId);
             for (Account a : accounts) {
+                prevStatuses.add(a.getStatus());
                 a.setStatus(active ? "ACTIVE" : "FROZEN");
-                dataStore.updateAccount(a);
+                updatedAccounts.add(a);
             }
         }
 
-        dataStore.addAuditLog(new AuditLog(
+        AuditLog log = new AuditLog(
                 SecurityUtil.generateId("LOG"),
                 adminId,
                 "Admin Operations",
@@ -184,12 +203,23 @@ public class AdminService implements IAdminService {
                 "USER_STATUS_CHANGE",
                 "Updated status for user " + user.getUsername() + " to " + (active ? "ACTIVE" : "SUSPENDED"),
                 "127.0.0.1"
-        ));
+        );
+
+        try {
+            dataStore.commitUserStatusChange(user, updatedAccounts, log);
+        } catch (RuntimeException e) {
+            user.setActive(prevActive);
+            for (int i = 0; i < updatedAccounts.size(); i++) {
+                updatedAccounts.get(i).setStatus(prevStatuses.get(i));
+            }
+            throw e;
+        }
 
         dataStore.saveToFile();
     }
 
     public void deleteUser(String adminId, String targetUserId) {
+        validateAdmin(adminId);
         User user = dataStore.getUserById(targetUserId);
         if (user == null) {
             throw new ValidationException("User not found.");
@@ -222,6 +252,7 @@ public class AdminService implements IAdminService {
     }
 
     public void updateSystemSettings(String adminId, Map<String, Object> newSettings) {
+        validateAdmin(adminId);
         SystemSettings settings = dataStore.getSystemSettings();
 
         if (newSettings.containsKey("bankName")) settings.setBankName((String) newSettings.get("bankName"));

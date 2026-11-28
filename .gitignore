@@ -6,10 +6,15 @@ bin/
 *.log
 .DS_Store
 Thumbs.db
+target/
 
 # Database runtime files
 data/*.db
 data/*.db-*
+
+# Local developer environment configuration
+config/*.local.bat
+config/tomcat-path.local.bat
 
 # IDE configuration
 .idea/
