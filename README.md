@@ -44,6 +44,15 @@ Java project Bank/
 ├── README.md                                # Comprehensive Review 2 documentation
 ├── PRESENTATION.md                          # 12-Slide Review 2 Presentation deck
 │
+├── config/                                  # Environment Configuration
+│   ├── tomcat-path.example.bat              # Template for local developer paths (committed)
+│   └── tomcat-path.local.bat                # Local developer paths (git-ignored, machine-specific)
+│
+├── scripts/                                 # DevOps & Build Automation Scripts
+│   ├── run-web.bat                          # One-command build, deploy, launch & browser automation
+│   ├── stop-web.bat                         # Graceful Tomcat shutdown script
+│   └── setup-check.bat                      # Environment & prerequisite diagnostic auditor
+│
 ├── bin/                                     # Compiled Java bytecode (.class files)
 ├── lib/                                     # Local dependency JARs for standalone/Swing compilation
 │   ├── jakarta.servlet-api-6.0.0.jar        # Jakarta Servlet specification API
@@ -149,6 +158,116 @@ Java project Bank/
 
 ---
 
+## ⚡ Quick Start — Run NovaCore Bank in One Command
+
+NovaCore Bank features a zero-friction, one-command build, deployment, and execution automation system tailored for Windows developers and VS Code users.
+
+### 📋 Prerequisites
+Ensure the following tools are installed on your Windows development workstation:
+1. **Java Development Kit (JDK 25 recommended, JDK 17+ minimum):**
+   - Download: [Oracle JDK](https://www.oracle.com/java/technologies/downloads/)
+   - Ensure `JAVA_HOME` is set and `java` / `javac` are available in `PATH`.
+2. **Apache Maven 3.9+ (e.g., Maven 3.10.0):**
+   - Download: [Apache Maven](https://maven.apache.org/download.cgi)
+   - Ensure `mvn` is accessible in `PATH` or configured in `config/tomcat-path.local.bat`.
+3. **Apache Tomcat 10.1+ (implements Jakarta Servlet 6.0 / Jakarta EE 10):**
+   - Download: [Apache Tomcat 10.1](https://tomcat.apache.org/download-10.cgi) (Core `zip` or `tar.gz`).
+   - Extract to any local folder (e.g. `C:\tools\apache-tomcat-10.1.62` or `C:\Users\<user>\Downloads\apache-tomcat-10.1.62`).
+   - Note: Do NOT use Tomcat 9 or earlier (they implement `javax.servlet`, whereas NovaCore Bank uses `jakarta.servlet`).
+
+---
+
+### 📥 1. Clone the Repository & Open in VS Code
+Open Windows PowerShell or CMD and clone the branch:
+```powershell
+git clone -b review-2-upgrade https://github.com/Pradix07/NovaCore-Bank.git
+cd "NovaCore-Bank"
+code .
+```
+
+---
+
+### ⚙️ 2. One-Time Local Configuration
+Copy the provided template configuration file to create your machine-specific configuration:
+```powershell
+copy config\tomcat-path.example.bat config\tomcat-path.local.bat
+```
+Open `config\tomcat-path.local.bat` in VS Code and set the path where you extracted Tomcat 10.1:
+```cmd
+@echo off
+set "TOMCAT_HOME=C:\tools\apache-tomcat-10.1.62"
+REM Optional: set MAVEN_HOME or JAVA_HOME if not already in system PATH
+REM set "MAVEN_HOME=C:\tools\apache-maven-3.10.0"
+REM set "JAVA_HOME=C:\Program Files\Java\jdk-25.0.3"
+```
+> [!NOTE]
+> `config/tomcat-path.local.bat` is automatically ignored by Git (`.gitignore`). Your personal directory paths will never be committed or leaked to GitHub!
+
+---
+
+### 🔍 3. Verify System Health (Diagnostic Check)
+Run the automated environment auditor to check all prerequisites and ports:
+```cmd
+.\scripts\setup-check.bat
+```
+This diagnostic script checks:
+- ✅ Java runtime & JDK compiler (`javac`)
+- ✅ Apache Maven installation and version
+- ✅ Apache Tomcat 10.1 directory and `catalina.bat` presence
+- ✅ Port 8080 availability (verifies port is not occupied)
+- ✅ SQLite database file and relational schema integrity
+- ✅ Project web assets and `WEB-INF/web.xml` deployment descriptor
+
+---
+
+### 🚀 4. Start NovaCore Bank in One Command
+To build, package, deploy, start Tomcat, and launch the web browser automatically:
+```cmd
+.\scripts\run-web.bat
+```
+**What this script does automatically:**
+1. Validates Java, Maven, and Tomcat 10.1 paths.
+2. Gracefully frees port 8080 if an old Tomcat instance is still lingering.
+3. Compiles the Java backend using Maven (`mvn clean package -DskipTests`).
+4. Generates `target/novacore-bank.war`.
+5. Cleans stale deployment cache and deploys `novacore-bank.war` into Tomcat's `webapps/`.
+6. Starts Apache Tomcat 10.1 in a detached background server window.
+7. Actively polls `http://localhost:8080/novacore-bank/` until HTTP 200 OK is received.
+8. Automatically opens your default web browser to the banking portal.
+9. Displays the deployment summary with one-click portal URLs and demo credentials.
+
+---
+
+### 🌐 5. Application URLs & Quick Navigation
+Once started, access the banking portals via:
+- 🏦 **Landing & Sign In:** [`http://localhost:8080/novacore-bank/`](http://localhost:8080/novacore-bank/)
+- 👤 **Customer Dashboard:** [`http://localhost:8080/novacore-bank/customer-dashboard.html`](http://localhost:8080/novacore-bank/customer-dashboard.html)
+- 🛡️ **Bank Manager (Admin) Portal:** [`http://localhost:8080/novacore-bank/admin-dashboard.html`](http://localhost:8080/novacore-bank/admin-dashboard.html)
+
+---
+
+### 🛑 6. Graceful Shutdown
+To stop Apache Tomcat cleanly without terminating unrelated processes:
+```cmd
+.\scripts\stop-web.bat
+```
+This script invokes Tomcat's standard shutdown routine (`catalina.bat stop`), waits for port 8080 to be released, and reports shutdown completion.
+
+---
+
+### 🔧 7. Troubleshooting Guide
+
+| Problem / Symptom | Root Cause | Solution |
+| :--- | :--- | :--- |
+| `[ERROR] Port 8080 is already in use!` | Another process or a previous unstopped Tomcat is running on port 8080. | Run `.\scripts\stop-web.bat`. If an external app is using port 8080, run `netstat -ano \| findstr :8080` to identify the PID and terminate it via Task Manager or `taskkill /PID <pid> /F`. |
+| `[ERROR] Tomcat 10.1 directory not found!` | `TOMCAT_HOME` is unset or invalid in `config/tomcat-path.local.bat`. | Copy `config/tomcat-path.example.bat` to `config/tomcat-path.local.bat` and edit `TOMCAT_HOME` to point to the folder containing `bin\catalina.bat`. |
+| `Tomcat 9 or earlier detected` | Using Tomcat 9 or 8 which uses `javax.servlet` instead of `jakarta.servlet`. | Download and install Apache Tomcat 10.1.x (implements Jakarta EE 10 / Servlet 6.0). |
+| `[ERROR] Maven not found in PATH` | `mvn` is not installed or not in system environment variable `PATH`. | Install Apache Maven or define `set "MAVEN_HOME=C:\path\to\maven"` in `config/tomcat-path.local.bat`. |
+| `Maven build failed!` | Source syntax error or missing Java compiler. | Ensure JDK 25 is installed. Run `mvn clean package` manually from the root directory to inspect detailed error output. |
+| Browser does not open automatically | Default browser handler not registered in CMD shell. | Manually navigate to `http://localhost:8080/novacore-bank/` in your browser. |
+
+---
+
 ## ⚙️ 4. Prerequisites & Setup
 
 ### Prerequisites
@@ -204,7 +323,7 @@ The packaged archive will be generated at:
    - Admin Portal: `http://localhost:8080/novacore-bank/admin-dashboard.html`
 
 > [!NOTE]
-> **Deployment Status:** Apache Tomcat 10.1 deployment has been packaged and verified for standard Jakarta EE 10 compliance via `web.xml` and `@WebServlet` annotations. However, local deployment onto a live external Tomcat server is **NOT TESTED** in this development environment because a standalone Apache Tomcat server is not locally installed.
+> **Deployment Status:** Apache Tomcat 10.1 deployment has been fully packaged, deployed, and verified on Apache Tomcat 10.1.62 (`target/novacore-bank.war` with Jakarta Servlet 6.0). For automated one-command startup, use `.\scripts\run-web.bat`.
 
 ---
 
